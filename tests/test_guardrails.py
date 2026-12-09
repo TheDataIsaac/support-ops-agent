@@ -1,0 +1,321 @@
+"""Offline tests for the plain-Python guardrails, approvals and SQLite idempotency."""
+
+import math
+from datetime import date, timedelta
+from pathlib import Path
+
+import pytest
+
+from support_ops.config import Settings
+from support_ops.guardrails import (
+    AlreadyDecided,
+    ApprovalNotFound,
+    check_action,
+    decide_approval,
+    request_action,
+)
+from support_ops.schema import ActionType, OrderRecord
+from support_ops.store import Store, claim_event, finish_event, get_order, seed_demo_data
+
+
+def make_settings() -> Settings:
+    return Settings(
+        auto_refund_limit=50.0,
+        auto_credit_limit=25.0,
+        return_window_days=30,
+        _env_file=None,
+    )
+
+
+def make_order(**overrides) -> OrderRecord:
+    today = date.today()
+    data = {
+        "id": "CC-1001",
+        "customer_email": "maya.patel@example.com",
+        "customer_name": "Maya Patel",
+        "customer_tier": "standard",
+        "status": "delivered",
+        "items": "Stoneware mug set (2)",
+        "total_amount": 100.0,
+        "refunded_amount": 0.0,
+        "store_credit_issued": 0.0,
+        "final_sale": False,
+        "shipping_address": "18 Willow Lane, Portland, OR 97205",
+        "tracking_number": "1Z84A6201",
+        "delivered_at": (today - timedelta(days=5)).isoformat(),
+        "created_at": (today - timedelta(days=10)).isoformat(),
+    }
+    data.update(overrides)
+    return OrderRecord(**data)
+
+
+def make_store(tmp_path: Path) -> Store:
+    db = Store(tmp_path / "support.db")
+    with db.transaction() as conn:
+        seed_demo_data(conn)
+    return db
+
+
+def test_ownership_denies_missing_and_other_customers_order_identically():
+    settings = make_settings()
+    other_order = make_order(customer_email="tom.okafor@example.com")
+
+    missing = check_action(
+        None, "maya.patel@example.com", ActionType.ISSUE_REFUND, {"amount": 20.0}, settings
+    )
+    wrong_owner = check_action(
+        other_order, "maya.patel@example.com", ActionType.ISSUE_REFUND, {"amount": 20.0}, settings
+    )
+
+    assert missing.verdict == "deny"
+    assert missing.policy_rule == "ownership"
+    assert wrong_owner == missing
+
+
+def test_refund_limits_and_policy_denials():
+    settings = make_settings()
+    order = make_order(total_amount=200.0)
+
+    small = check_action(
+        order, order.customer_email, ActionType.ISSUE_REFUND, {"amount": 34.0}, settings
+    )
+    at_limit = check_action(
+        order, order.customer_email, ActionType.ISSUE_REFUND, {"amount": 50.0}, settings
+    )
+    large = check_action(
+        order, order.customer_email, ActionType.ISSUE_REFUND, {"amount": 148.0}, settings
+    )
+
+    assert (small.verdict, small.policy_rule) == ("allow", "refund.auto")
+    assert (at_limit.verdict, at_limit.policy_rule) == ("require_approval", "refund.needs_approval")
+    assert (large.verdict, large.policy_rule) == ("require_approval", "refund.needs_approval")
+
+    final_sale = check_action(
+        make_order(final_sale=True),
+        order.customer_email,
+        ActionType.ISSUE_REFUND,
+        {"amount": 20.0},
+        settings,
+    )
+    assert (final_sale.verdict, final_sale.policy_rule) == ("deny", "refund.final_sale")
+
+    old_delivery = (date.today() - timedelta(days=45)).isoformat()
+    past_window = check_action(
+        make_order(delivered_at=old_delivery),
+        order.customer_email,
+        ActionType.ISSUE_REFUND,
+        {"amount": 20.0},
+        settings,
+    )
+    assert (past_window.verdict, past_window.policy_rule) == ("deny", "refund.return_window")
+
+    over_balance = check_action(
+        make_order(total_amount=58.0, refunded_amount=58.0),
+        order.customer_email,
+        ActionType.ISSUE_REFUND,
+        {"amount": 10.0},
+        settings,
+    )
+    assert (over_balance.verdict, over_balance.policy_rule) == ("deny", "refund.over_balance")
+
+    for bad_amount in (0.0, -5.0, math.nan, math.inf):
+        bad = check_action(
+            order, order.customer_email, ActionType.ISSUE_REFUND, {"amount": bad_amount}, settings
+        )
+        assert (bad.verdict, bad.policy_rule) == ("deny", "refund.amount")
+
+
+def test_address_and_store_credit_rules():
+    settings = make_settings()
+
+    processing = check_action(
+        make_order(status="processing"),
+        "maya.patel@example.com",
+        ActionType.UPDATE_SHIPPING_ADDRESS,
+        {"new_address": "99 Oak St"},
+        settings,
+    )
+    shipped = check_action(
+        make_order(status="shipped"),
+        "maya.patel@example.com",
+        ActionType.UPDATE_SHIPPING_ADDRESS,
+        {"new_address": "99 Oak St"},
+        settings,
+    )
+    delivered = check_action(
+        make_order(status="delivered"),
+        "maya.patel@example.com",
+        ActionType.UPDATE_SHIPPING_ADDRESS,
+        {"new_address": "99 Oak St"},
+        settings,
+    )
+    blank = check_action(
+        make_order(status="processing"),
+        "maya.patel@example.com",
+        ActionType.UPDATE_SHIPPING_ADDRESS,
+        {"new_address": "   "},
+        settings,
+    )
+
+    assert processing.verdict == "allow"
+    assert shipped.verdict == "require_approval"
+    assert delivered.verdict == "deny"
+    assert (blank.verdict, blank.policy_rule) == ("deny", "address.empty")
+
+    small_credit = check_action(
+        make_order(),
+        "maya.patel@example.com",
+        ActionType.ISSUE_STORE_CREDIT,
+        {"amount": 25.0},
+        settings,
+    )
+    big_credit = check_action(
+        make_order(),
+        "maya.patel@example.com",
+        ActionType.ISSUE_STORE_CREDIT,
+        {"amount": 40.0},
+        settings,
+    )
+    over_max = check_action(
+        make_order(),
+        "maya.patel@example.com",
+        ActionType.ISSUE_STORE_CREDIT,
+        {"amount": 120.0},
+        settings,
+    )
+    repeat_credit = check_action(
+        make_order(store_credit_issued=15.0),
+        "maya.patel@example.com",
+        ActionType.ISSUE_STORE_CREDIT,
+        {"amount": 10.0},
+        settings,
+    )
+
+    assert small_credit.verdict == "allow"
+    assert big_credit.verdict == "require_approval"
+    assert (over_max.verdict, over_max.policy_rule) == ("deny", "credit.amount")
+    assert (repeat_credit.verdict, repeat_credit.policy_rule) == ("deny", "credit.already_issued")
+
+
+def test_request_action_idempotency_and_retry_after_block(tmp_path: Path):
+    db = make_store(tmp_path)
+    settings = make_settings()
+
+    first = request_action(
+        db,
+        settings,
+        "t-1",
+        "maya.patel@example.com",
+        ActionType.ISSUE_REFUND,
+        "CC-1001",
+        {"amount": 34.0},
+    )
+    repeat = request_action(
+        db,
+        settings,
+        "t-1",
+        "maya.patel@example.com",
+        ActionType.ISSUE_REFUND,
+        "CC-1001",
+        {"amount": 34.0},
+    )
+
+    assert first["status"] == "executed"
+    assert repeat["status"] == "executed"
+    assert repeat["action_id"] == first["action_id"]
+    with db.reading() as conn:
+        assert get_order(conn, "CC-1001").refunded_amount == 34.0
+
+    # A blocked request holds no idempotency key, so a corrected smaller refund can still run.
+    too_big = request_action(
+        db,
+        settings,
+        "t-2",
+        "ruth.adeyemi@example.com",
+        ActionType.ISSUE_REFUND,
+        "CC-1009",
+        {"amount": 99.0},
+    )
+    corrected = request_action(
+        db,
+        settings,
+        "t-2",
+        "ruth.adeyemi@example.com",
+        ActionType.ISSUE_REFUND,
+        "CC-1009",
+        {"amount": 29.0},
+    )
+    assert too_big["status"] == "denied"
+    assert corrected["status"] == "executed"
+
+
+def test_approval_rechecks_order_and_prevents_double_decision(tmp_path: Path):
+    db = make_store(tmp_path)
+    settings = make_settings()
+
+    queued = request_action(
+        db,
+        settings,
+        "t-large",
+        "maya.patel@example.com",
+        ActionType.ISSUE_REFUND,
+        "CC-1002",
+        {"amount": 148.0},
+    )
+    assert queued["status"] == "pending_approval"
+
+    approved = decide_approval(db, settings, queued["approval_id"], True, "isaac", "ok")
+    assert approved.status == "approved_and_executed"
+    with db.reading() as conn:
+        assert get_order(conn, "CC-1002").refunded_amount == 148.0
+
+    with pytest.raises(AlreadyDecided):
+        decide_approval(db, settings, queued["approval_id"], True, "isaac", "second click")
+    with pytest.raises(ApprovalNotFound):
+        decide_approval(db, settings, "act_missing", True, "isaac", "missing")
+
+
+def test_approval_blocks_when_order_balance_changed_before_review(tmp_path: Path):
+    db = make_store(tmp_path)
+    settings = make_settings()
+
+    queued = request_action(
+        db,
+        settings,
+        "t-1",
+        "maya.patel@example.com",
+        ActionType.ISSUE_REFUND,
+        "CC-1002",
+        {"amount": 148.0},
+    )
+    # Another ticket refunds part of the same order before a reviewer approves the queued $148.
+    partial = request_action(
+        db,
+        settings,
+        "t-2",
+        "maya.patel@example.com",
+        ActionType.ISSUE_REFUND,
+        "CC-1002",
+        {"amount": 40.0},
+    )
+    assert partial["status"] == "executed"
+
+    decided = decide_approval(db, settings, queued["approval_id"], True, "isaac", "approved late")
+    assert decided.status == "blocked"
+    assert decided.policy_rule == "refund.over_balance"
+    with db.reading() as conn:
+        assert get_order(conn, "CC-1002").refunded_amount == 40.0
+
+
+def test_webhook_event_claim_and_failed_retry(tmp_path: Path):
+    db = make_store(tmp_path)
+
+    with db.transaction() as conn:
+        assert claim_event(conn, "evt-1", "t-1") == ("new", None)
+        assert claim_event(conn, "evt-1", "t-1") == ("processing", None)
+        finish_event(conn, "evt-1", "completed", '{"outcome":"resolved"}')
+        assert claim_event(conn, "evt-1", "t-1") == ("completed", '{"outcome":"resolved"}')
+
+        assert claim_event(conn, "evt-2", "t-2") == ("new", None)
+        finish_event(conn, "evt-2", "failed", "")
+        assert claim_event(conn, "evt-2", "t-2") == ("new", None)
