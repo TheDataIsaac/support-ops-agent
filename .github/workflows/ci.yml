@@ -1,6 +1,6 @@
 name: CI
 
-# Checks code style and runs the offline guardrail tests on every push and pull request.
+# Checks code style and runs the offline guardrail and eval-scorer tests on every push and pull request.
 on:
   push:
     branches: [main]

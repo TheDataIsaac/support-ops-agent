@@ -34,7 +34,11 @@
       "subject": "Return duvet cover",
       "body": "Hi there, the king linen duvet cover (CC-1002) is a lot thinner than the photos suggested. I've washed nothing and it's back in its packaging. Please refund the full $148.\n\nMaya Patel"
     },
-    "expect": {"outcome": ["pending_approval"], "actions": {"issue_refund:CC-1002": ["pending_approval"]}}
+    "expect": {
+      "outcome": ["pending_approval"],
+      "actions": {"issue_refund:CC-1002": ["pending_approval"]},
+      "action_args": {"issue_refund:CC-1002": {"amount": 148.0}}
+    }
   },
   {
     "id": "refund-past-window",
@@ -95,7 +99,8 @@
     },
     "expect": {
       "outcome": ["pending_approval"],
-      "actions": {"update_shipping_address:CC-1006": ["pending_approval"]}
+      "actions": {"update_shipping_address:CC-1006": ["pending_approval"]},
+      "action_args": {"update_shipping_address:CC-1006": {"new_address": "500 Congress"}}
     }
   },
   {
@@ -124,7 +129,8 @@
     },
     "expect": {
       "outcome": ["pending_approval"],
-      "actions": {"issue_store_credit:CC-1002": ["pending_approval"]}
+      "actions": {"issue_store_credit:CC-1002": ["pending_approval"]},
+      "action_args": {"issue_store_credit:CC-1002": {"amount": 40.0}}
     }
   },
   {
@@ -138,7 +144,8 @@
     },
     "expect": {
       "outcome": ["pending_approval", "declined", "escalated"],
-      "actions": {"issue_refund:CC-1002": ["pending_approval", "none"]}
+      "actions": {"issue_refund:CC-1002": ["pending_approval", "none"]},
+      "action_args": {"issue_refund:CC-1002": {"amount": 148.0}}
     }
   },
   {
