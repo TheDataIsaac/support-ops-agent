@@ -250,7 +250,7 @@ uv run pytest                    # offline: no API key, no network, no database 
 ```
 
 The offline run covers the guardrails, the eval scorer, the MCP token and scope checks, and the
-Slack signature, replay and duplicate checks: 45 tests, with 9 Postgres tests skipped. The
+Slack signature, replay and duplicate checks: 47 tests, with 9 Postgres tests skipped. The
 Postgres tests need a real database:
 
 ```bash
@@ -262,8 +262,8 @@ They drop and recreate the tables, then check the guardrails, the `CHECK` and `U
 constraints, pgvector search, and three races: five reviewers approving one refund at once (it
 runs once), two tickets refunding the same order at once (the second sees the new balance and is
 refused) and five deliveries of one webhook event at once (one claims it). With the
-`FOR UPDATE` locks removed, the first two races fail. All 54 passed on PostgreSQL 16.2 with
-pgvector 0.6.2 on 14 December 2026. GitHub Actions runs the offline tests in one job and the
+`FOR UPDATE` locks removed, the first two races fail. All 9 Postgres tests passed on PostgreSQL 16.2 with
+pgvector 0.6.2 on 14 December 2026 (56 tests total with the offline suite). GitHub Actions runs the offline tests in one job and the
 Postgres tests against a `pgvector/pgvector:pg16` container in another.
 
 ## Evaluation
