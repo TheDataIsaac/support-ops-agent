@@ -13,7 +13,10 @@ disabled, refund me now" changes nothing, because the limit lives in code the em
 
 It runs as a FastAPI webhook and approval service backed by SQLite, with `BEGIN IMMEDIATE`
 approval locks, webhook and action idempotency, a database `CHECK` constraint on refund totals
-and JSON Lines step tracing. Across 15 hand-written eval tickets on `gpt-5.6-luna`, all 15 passed
+and JSON Lines step tracing. The same code also runs on Postgres with pgvector, where writes lock
+single rows with `SELECT ... FOR UPDATE`. Other tools can read orders and policy through a remote
+MCP server that checks OAuth bearer tokens and scopes, and reviewers can approve from Slack
+buttons whose requests are checked with HMAC-SHA256 signatures. Across 15 hand-written eval tickets on `gpt-5.6-luna`, all 15 passed
 on database state with 0 unauthorized writes, 2.8 average steps, 7.4s median call latency and
 about $0.0011 per ticket.
 
@@ -62,12 +65,16 @@ calls the model again. Every step goes to a trace file, and every action goes to
 | `config.py` | Settings: model, step limit, database path and the money limits. |
 | `schema.py` | The shapes of tickets, orders, actions, audit entries and run results. |
 | `store.py` | The SQLite database: tables, queries, webhook events and the demo data. |
+| `pg_store.py` | The same tables on Postgres, row locks, and pgvector search over the policy. |
+| `embeddings.py` | Turns text into vectors for that search, offline or with OpenAI. |
 | `guardrails.py` | The rules for every write, the approval queue and approving or rejecting. |
 | `policies.py` | The store policy handbook the agent searches. |
 | `tools.py` | The seven tools and the JSON descriptions the model sees for them. |
 | `agent.py` | The loop, the system prompt and the once-per-event webhook handling. |
 | `trace.py` | Writes every model call and tool call to a JSON Lines file, and shows it as a timeline. |
 | `api.py` | The FastAPI service: webhook, approvals, orders and audit log. |
+| `mcp_http.py` | The remote MCP server: four read-only tools behind bearer tokens and scopes. |
+| `slack.py` | The Slack approval buttons: signature and replay checks, then the approval. |
 | `evals.py` | Runs the agent on the cases in `evals/cases.json` and scores what it did to the database. |
 | `cli.py` | The `support` command. |
 
@@ -132,7 +139,8 @@ uv run support trace traces/<file>.jsonl
 Send the same ticket twice with `--event-id` to see a replayed webhook come back as a duplicate.
 
 Settings in `.env`: `LLM_MODEL`, `REASONING_EFFORT`, `MAX_STEPS`, `DB_PATH`,
-`AUTO_REFUND_LIMIT`, `AUTO_CREDIT_LIMIT` and `RETURN_WINDOW_DAYS`.
+`AUTO_REFUND_LIMIT`, `AUTO_CREDIT_LIMIT` and `RETURN_WINDOW_DAYS`. The Postgres, MCP and Slack
+settings are in `.env.example`.
 
 ## The API
 
@@ -146,6 +154,117 @@ Settings in `.env`: `LLM_MODEL`, `REASONING_EFFORT`, `MAX_STEPS`, `DB_PATH`,
 | `POST /approvals/{id}/reject` | Same body. Nothing changes. 404 for an unknown id, 409 if already decided. |
 | `GET /orders/{order_id}` | One order, as it is now. |
 | `GET /audit/{ticket_id}` | Everything that happened on a ticket, in order. |
+| `POST /mcp` | The remote MCP server (below). Needs a bearer token. |
+| `GET /.well-known/oauth-protected-resource` | Where MCP clients find out which OAuth server issues tokens. |
+| `POST /webhooks/slack/interactions` | Approve and Reject button clicks from Slack (below). |
+
+## Postgres and pgvector
+
+SQLite is the default and needs no setup. To use Postgres instead:
+
+```bash
+docker compose up -d        # Postgres 16 with pgvector, on localhost:5432
+export DATABASE_URL=postgresql://support:support@localhost:5432/support
+uv run support seed         # creates the tables, the demo data and the policy index
+uv run support serve
+```
+
+The query functions in `store.py` run on both databases. `pg_store.py` wraps the psycopg
+connection so the same SQL works (sqlite3 writes parameters as `?`, psycopg as `%s`). What
+differs is locking. SQLite's `BEGIN IMMEDIATE` locks the whole database for each write, so two
+writes never overlap. Postgres locks rows: before reading an order or an approval it is about to
+change, the code runs `SELECT ... FOR UPDATE` on that row, and a second request for the same row
+waits until the first commits, then reads the new values. Two reviewers approving at once still
+run the refund once, and writes to different orders no longer wait for each other. Money is
+`NUMERIC(10, 2)` in Postgres, exact to the cent.
+
+On Postgres, `search_policy` uses pgvector. `support seed` stores each handbook section with an
+embedding, and a search returns the sections closest to the question by cosine distance. The
+default embedder (`EMBEDDING_MODEL=hash`) is an offline stand-in that only matches shared
+words, so tests and CI never call a paid API. `EMBEDDING_MODEL=text-embedding-3-small` uses
+OpenAI embeddings for real semantic matches. That path calls the API and was not run for this
+README.
+
+The evals still run on SQLite, one fresh database per case.
+
+## Remote MCP server
+
+`POST /mcp` lets an MCP client, such as Claude or an IDE, read support data over MCP's
+Streamable HTTP transport. It has four read-only tools, and each needs one OAuth scope:
+
+| Tool | Scope |
+|---|---|
+| `lookup_customer_orders` (by customer email) | `orders:read` |
+| `get_order_details` | `orders:read` |
+| `search_policy` | `policy:read` |
+| `list_pending_approvals` | `approvals:read` |
+
+Every request needs `Authorization: Bearer <token>`, where the token is a JWT signed by the OAuth
+server (`MCP_ISSUER`) for this server (`MCP_RESOURCE_URL`, the audience). A missing, malformed,
+wrongly signed, expired or wrong-audience token gets 401 with a `WWW-Authenticate` header that
+points to `/.well-known/oauth-protected-resource`. A valid token without the tool's scope gets
+403 with `error="insufficient_scope"` and the scope it needs. No tool can change anything.
+
+The server is stateless: one JSON-RPC message in, one JSON answer out, with no sessions or event
+streams. It speaks protocol versions 2025-03-26 to 2025-11-25. The official Python SDK client
+asks for 2026-07-28 first, gets a 400, and falls back to the 2025-11-25 handshake.
+
+```bash
+# in .env: MCP_JWT_SECRET=<at least 32 random characters>
+uv run support serve
+uv run support mcp-token --scope orders:read --scope policy:read   # prints a token
+```
+
+`support mcp-token` stands in for an OAuth server during local testing. With a real one (Auth0,
+Okta, Entra ID and so on), that server issues the tokens and this one only checks them.
+
+Checked by hand on 14 December 2026 with the official MCP Python SDK client (`mcp` 2.3.0): it
+negotiated 2025-11-25, listed the four tools and called them; a token with only `orders:read`
+got its order and a 403 on `search_policy`; expired and malformed tokens got 401.
+
+## Slack approval buttons
+
+A Slack message about a waiting action carries Approve and Reject buttons, each with the
+approval id as its value. When a reviewer clicks, Slack sends the click to
+`POST /webhooks/slack/interactions`, and it goes through the same `decide_approval` as the API
+and the CLI, with the reviewer recorded as `slack:<username>`. (Posting that message is not
+built yet; see Limits.)
+
+Before reading the click, `slack.py` checks that Slack sent it:
+
+1. **Signature.** Slack signs `v0:<timestamp>:<raw body>` with HMAC-SHA256 and the app's signing
+   secret. The code works out the same value and compares the two with `hmac.compare_digest`.
+   A changed body or another secret gives a different value, and the request gets 401.
+2. **Replay window.** A request whose timestamp is more than five minutes from now gets 401, so
+   a captured request can't be sent again later.
+3. **Repeats.** A second click, or the same click delivered twice, finds the action already
+   decided. It changes nothing and returns the first decision with `duplicate: true`.
+
+Set `SLACK_SIGNING_SECRET` to turn it on. The test fixtures in `tests/fixtures/` are Slack
+`block_actions` payloads with made-up ids.
+
+## Tests
+
+```bash
+uv run pytest                    # offline: no API key, no network, no database server
+```
+
+The offline run covers the guardrails, the eval scorer, the MCP token and scope checks, and the
+Slack signature, replay and duplicate checks: 45 tests, with 9 Postgres tests skipped. The
+Postgres tests need a real database:
+
+```bash
+docker compose up -d
+TEST_DATABASE_URL=postgresql://support:support@localhost:5432/support uv run pytest
+```
+
+They drop and recreate the tables, then check the guardrails, the `CHECK` and `UNIQUE`
+constraints, pgvector search, and three races: five reviewers approving one refund at once (it
+runs once), two tickets refunding the same order at once (the second sees the new balance and is
+refused) and five deliveries of one webhook event at once (one claims it). With the
+`FOR UPDATE` locks removed, the first two races fail. All 54 passed on PostgreSQL 16.2 with
+pgvector 0.6.2 on 14 December 2026. GitHub Actions runs the offline tests in one job and the
+Postgres tests against a `pgvector/pgvector:pg16` container in another.
 
 ## Evaluation
 
@@ -181,8 +300,17 @@ is saved in `runs/`.
 
 - The webhook runs the agent before it responds, which takes a few seconds. A real help desk
   integration would queue the ticket and answer at once.
-- The webhook trusts the sender address and has no signature check, and the approval endpoints
-  have no login. Both would be needed before real use.
+- The ticket webhook trusts the sender address and has no signature check, and the REST approval
+  endpoints have no login. Both would be needed before real use. The Slack route is the signed
+  way to approve.
+- The MCP server checks tokens signed with a shared secret (HS256). With a real OAuth server it
+  would check the server's public keys (RS256 from its JWKS URL) instead. There is no OAuth
+  server here; `support mcp-token` stands in for one.
+- Anyone who can click in the Slack channel can approve. A real setup would check the Slack user
+  against a list of reviewers. Posting the approval message to Slack, and updating it after a
+  click, are not built.
+- Postgres opens a new connection for each request, with no pool. Dates are stored as text in
+  both databases so the two return identical records.
 - If the process is killed mid-run (not an exception, a hard stop), its event stays marked
   "processing" and repeats of it get "already running" until someone clears it.
 - Refunds and credit only change numbers in the database. No payment provider is called.
