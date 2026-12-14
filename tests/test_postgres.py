@@ -14,11 +14,14 @@ from pathlib import Path
 
 import psycopg
 import pytest
+from fastapi.testclient import TestClient
 
 from support_ops import store
+from support_ops.api import create_app
 from support_ops.config import Settings
 from support_ops.embeddings import DIMENSIONS, hash_embedding
 from support_ops.guardrails import AlreadyDecided, decide_approval, request_action
+from support_ops.mcp_http import make_token
 from support_ops.pg_store import PgStore, as_vector, index_policy, search_policy
 from support_ops.schema import ActionType
 from support_ops.tools import search_policy as tool_search_policy
@@ -212,3 +215,21 @@ def test_search_refuses_vectors_from_another_model(pg, monkeypatch):
 
     with pytest.raises(LookupError):
         search_policy(pg, other_model, "refund")
+
+
+@needs_postgres
+def test_mcp_server_reads_from_postgres(pg):
+    settings = make_settings().model_copy(update={"mcp_jwt_secret": "test-only-" + "x" * 32})
+    client = TestClient(create_app(settings))
+    token = make_token(settings, "test", ["orders:read"])
+    message = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "get_order_details", "arguments": {"order_id": "CC-1008"}},
+    }
+
+    response = client.post("/mcp", json=message, headers={"Authorization": f"Bearer {token}"})
+
+    assert response.status_code == 200
+    assert '"total_amount": 310.0' in response.json()["result"]["content"][0]["text"]

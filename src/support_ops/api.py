@@ -1,4 +1,5 @@
-"""The web service: the help desk webhook, the approval queue, orders and the audit log.
+"""The web service: the help desk webhook, the approval queue, orders and the audit log, plus
+the remote MCP server (mcp_http.py).
 
 Start it with `support serve`. FastAPI shows every endpoint at /docs.
 """
@@ -10,6 +11,7 @@ from support_ops import store
 from support_ops.agent import handle_ticket
 from support_ops.config import Settings
 from support_ops.guardrails import AlreadyDecided, ApprovalNotFound, decide_approval
+from support_ops.mcp_http import add_mcp_routes
 from support_ops.schema import ApprovalRecord, AuditEntry, IncomingTicket, OrderRecord, RunResult
 
 
@@ -63,4 +65,5 @@ def create_app(settings: Settings) -> FastAPI:
         with db.reading() as conn:
             return store.audit_for(conn, ticket_id)
 
+    add_mcp_routes(app, settings, db)
     return app

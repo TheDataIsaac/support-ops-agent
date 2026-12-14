@@ -22,3 +22,8 @@ class Settings(BaseSettings):
     auto_refund_limit: float = 50.0  # refunds below this run at once; this much or more waits
     auto_credit_limit: float = 25.0  # store credit up to this runs at once; more waits
     return_window_days: int = 30
+
+    # The remote MCP server (mcp_http.py). It stays off until a secret is set.
+    mcp_jwt_secret: str = ""
+    mcp_issuer: str = "https://auth.example.com"  # the OAuth server that signs access tokens
+    mcp_resource_url: str = "http://127.0.0.1:8000/mcp"  # tokens must name this as audience

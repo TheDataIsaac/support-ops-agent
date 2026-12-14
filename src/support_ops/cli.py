@@ -1,5 +1,5 @@
 """Command line entry point: support seed, ticket, approvals, approve, reject, audit, trace,
-evals, serve."""
+evals, serve, mcp-token."""
 
 from pathlib import Path
 from typing import Annotated
@@ -156,6 +156,27 @@ def evals(
     from support_ops.evals import run
 
     run(cases, RUNS, only)
+
+
+@app.command("mcp-token")
+def mcp_token(
+    scope: Annotated[list[str] | None, typer.Option(help="Repeat for each scope.")] = None,
+    minutes: Annotated[int, typer.Option(help="How long the token lasts.")] = 60,
+    subject: Annotated[str, typer.Option(help="Who the token is for.")] = "local-dev",
+) -> None:
+    """Print an access token for /mcp. Stands in for an OAuth server during local testing.
+
+    With no --scope, the token gets all three: orders:read, policy:read and approvals:read.
+    """
+    from support_ops.config import Settings
+    from support_ops.mcp_http import make_token
+
+    settings = Settings()
+    if not settings.mcp_jwt_secret:
+        typer.echo("Set MCP_JWT_SECRET in .env first.")
+        raise typer.Exit(1)
+    scopes = scope or ["orders:read", "policy:read", "approvals:read"]
+    typer.echo(make_token(settings, subject, scopes, minutes))
 
 
 @app.command()
