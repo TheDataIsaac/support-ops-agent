@@ -19,7 +19,7 @@ class Review(BaseModel):
 
 
 def create_app(settings: Settings) -> FastAPI:
-    db = store.Store(settings.db_path)
+    db = store.open_store(settings)
     app = FastAPI(title="Cedar & Clay support ops")
 
     # Plain `def` endpoints: FastAPI runs each one in a worker thread, and each opens its own

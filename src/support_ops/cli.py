@@ -14,25 +14,27 @@ RUNS = Path("runs")
 
 
 def open_store():
+    from support_ops import store
     from support_ops.config import Settings
-    from support_ops.store import Store
 
     settings = Settings()
-    return settings, Store(settings.db_path)
+    return settings, store.open_store(settings)
 
 
 @app.command()
 def seed() -> None:
     """Delete the database and fill a new one with the demo customers and orders."""
-    from support_ops.config import Settings
-    from support_ops.store import Store, seed_demo_data
+    from support_ops import pg_store
+    from support_ops.store import seed_demo_data
 
-    path = Settings().db_path
-    for suffix in ["", "-wal", "-shm"]:
-        Path(f"{path}{suffix}").unlink(missing_ok=True)
-    with Store(path).transaction() as conn:
+    settings, db = open_store()
+    db.reset()
+    with db.transaction() as conn:
         seed_demo_data(conn)
-    typer.echo(f"Seeded {path}")
+        if isinstance(db, pg_store.PgStore):
+            pg_store.index_policy(conn, settings)
+    where = "Postgres" if settings.database_url else settings.db_path
+    typer.echo(f"Seeded {where}")
 
 
 @app.command()

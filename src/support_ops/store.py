@@ -3,6 +3,10 @@
 Plain sqlite3, no ORM. Every change happens inside BEGIN IMMEDIATE, which takes the write lock
 before reading anything. Two requests can't both read the same balance and both act on it: the
 second one waits until the first has committed, then reads the new balance.
+
+The query functions below also run on Postgres (pg_store.py) without changes. The only places
+the two databases differ are opening a connection and locking, which lock_order and lock_action
+handle.
 """
 
 import json
@@ -12,6 +16,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
+from support_ops.config import Settings
 from support_ops.schema import ApprovalRecord, AuditEntry, OrderRecord
 
 SCHEMA = """
@@ -75,13 +80,35 @@ FROM orders o JOIN customers c ON c.id = o.customer_id
 """
 
 
+def open_store(settings: Settings):
+    """SQLite by default. Postgres when DATABASE_URL is a postgresql:// URL."""
+    url = settings.database_url
+    if not url:
+        return Store(settings.db_path)
+    if url.startswith(("postgresql://", "postgres://")):
+        # Imported here, not at the top, because pg_store.py itself imports this module.
+        from support_ops.pg_store import PgStore
+
+        return PgStore(url)
+    raise ValueError("DATABASE_URL must be empty (SQLite) or a postgresql:// URL.")
+
+
 class Store:
     def __init__(self, path: Path) -> None:
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
+        self.create_tables()
+
+    def create_tables(self) -> None:
         conn = self.connect()
         conn.executescript(SCHEMA)
         conn.close()
+
+    def reset(self) -> None:
+        """Delete every row by deleting the database files, then create empty tables."""
+        for suffix in ["", "-wal", "-shm"]:
+            Path(f"{self.path}{suffix}").unlink(missing_ok=True)
+        self.create_tables()
 
     def connect(self) -> sqlite3.Connection:
         # isolation_level=None stops sqlite3 from opening transactions on its own, so the
@@ -124,6 +151,22 @@ def now() -> str:
 # Orders
 
 
+# Locks. SQLite's BEGIN IMMEDIATE already locked the whole database for this transaction, so on
+# SQLite these do nothing. Postgres locks single rows instead: SELECT ... FOR UPDATE holds the
+# row until the transaction ends, and a second transaction asking for the same row waits here
+# until the first commits, then reads the new values.
+
+
+def lock_order(conn, order_id: str) -> None:
+    if not isinstance(conn, sqlite3.Connection):
+        conn.execute("SELECT id FROM orders WHERE id = ? FOR UPDATE", (order_id,))
+
+
+def lock_action(conn, action_id: str) -> None:
+    if not isinstance(conn, sqlite3.Connection):
+        conn.execute("SELECT id FROM actions WHERE id = ? FOR UPDATE", (action_id,))
+
+
 def get_order(conn, order_id: str) -> OrderRecord | None:
     row = conn.execute(ORDER_QUERY + " WHERE o.id = ?", (order_id,)).fetchone()
     return OrderRecord(**dict(row)) if row else None
@@ -141,16 +184,24 @@ def all_orders(conn) -> dict[str, dict]:
 
 
 def apply_action(conn, action_type: str, order_id: str, args: dict) -> None:
-    """Make the change an action stands for. Only guardrails.py calls this, after its checks."""
+    """Make the change an action stands for. Only guardrails.py calls this, after its checks.
+
+    CAST(... AS NUMERIC) is there for Postgres, whose round(x, 2) only takes exact numbers.
+    SQLite accepts it too, so one query serves both.
+    """
     if action_type == "issue_refund":
-        sql = "UPDATE orders SET refunded_amount = round(refunded_amount + ?, 2) WHERE id = ?"
+        sql = (
+            "UPDATE orders SET refunded_amount = round(CAST(refunded_amount + ? AS NUMERIC), 2)"
+            " WHERE id = ?"
+        )
         conn.execute(sql, (args["amount"], order_id))
     elif action_type == "update_shipping_address":
         sql = "UPDATE orders SET shipping_address = ? WHERE id = ?"
         conn.execute(sql, (args["new_address"], order_id))
     elif action_type == "issue_store_credit":
         sql = (
-            "UPDATE orders SET store_credit_issued = round(store_credit_issued + ?, 2) WHERE id = ?"
+            "UPDATE orders SET store_credit_issued ="
+            " round(CAST(store_credit_issued + ? AS NUMERIC), 2) WHERE id = ?"
         )
         conn.execute(sql, (args["amount"], order_id))
     else:
@@ -186,8 +237,17 @@ def find_action(conn, key: str) -> ApprovalRecord | None:
 def list_actions(
     conn, status: str | None = None, ticket_id: str | None = None
 ) -> list[ApprovalRecord]:
-    sql = "SELECT * FROM actions WHERE (? IS NULL OR status = ?) AND (? IS NULL OR ticket_id = ?)"
-    rows = conn.execute(sql + " ORDER BY created_at", (status, status, ticket_id, ticket_id))
+    # The filters are added only when given. (Postgres can't tell the type of a "? IS NULL"
+    # parameter, so the shorter one-query version only worked on SQLite.)
+    sql = "SELECT * FROM actions WHERE 1 = 1"
+    params = []
+    if status is not None:
+        sql += " AND status = ?"
+        params.append(status)
+    if ticket_id is not None:
+        sql += " AND ticket_id = ?"
+        params.append(ticket_id)
+    rows = conn.execute(sql + " ORDER BY created_at", params)
     return [as_record(row) for row in rows]
 
 
@@ -236,22 +296,27 @@ def claim_event(conn, event_id: str, ticket_id: str) -> tuple[str, str | None]:
     Returns ("new", None) when this caller should handle it, ("completed", result) when it was
     already handled, and ("processing", None) when another worker is handling it right now.
     A failed event can be claimed again, so a crash never leaves it stuck.
+
+    Each step is a single statement that either claims the event or doesn't, so two deliveries
+    arriving at the same moment can't both claim it, on SQLite or Postgres. The event_id
+    primary key is what makes the first statement safe.
     """
+    inserted = conn.execute(
+        "INSERT INTO webhook_events (event_id, ticket_id, status, created_at)"
+        " VALUES (?, ?, 'processing', ?) ON CONFLICT (event_id) DO NOTHING",
+        (event_id, ticket_id, now()),
+    )
+    if inserted.rowcount == 1:
+        return "new", None
+    retried = conn.execute(
+        "UPDATE webhook_events SET status = 'processing' WHERE event_id = ? AND status = 'failed'",
+        (event_id,),
+    )
+    if retried.rowcount == 1:
+        return "new", None
     row = conn.execute(
         "SELECT status, result_json FROM webhook_events WHERE event_id = ?", (event_id,)
     ).fetchone()
-    if row is None:
-        conn.execute(
-            "INSERT INTO webhook_events (event_id, ticket_id, status, created_at)"
-            " VALUES (?, ?, 'processing', ?)",
-            (event_id, ticket_id, now()),
-        )
-        return "new", None
-    if row["status"] == "failed":
-        conn.execute(
-            "UPDATE webhook_events SET status = 'processing' WHERE event_id = ?", (event_id,)
-        )
-        return "new", None
     return row["status"], row["result_json"]
 
 

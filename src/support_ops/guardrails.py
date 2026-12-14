@@ -143,6 +143,8 @@ def request_action(
     # webhook is delivered again under a new event id, the second request finds the first.
     key = f"{ticket_id}:{action_type}:{order_id}"
     with db.transaction() as conn:
+        # Postgres: hold this order's row so a second request for it waits its turn.
+        store.lock_order(conn, order_id)
         earlier = store.find_action(conn, key)
         if earlier:
             view = model_view(earlier)
@@ -198,10 +200,13 @@ def decide_approval(
 ) -> ApprovalRecord:
     """Approve or reject a waiting action. Approving runs it, if the rules still allow it."""
     with db.transaction() as conn:
+        # Lock the action, then read it. On SQLite, BEGIN IMMEDIATE already locked everything;
+        # on Postgres, SELECT ... FOR UPDATE makes a second reviewer wait here until the first
+        # commits. Either way, two reviewers clicking at once can't both get past the check.
+        store.lock_action(conn, approval_id)
         action = store.get_action(conn, approval_id)
         if action is None:
             raise ApprovalNotFound(f"No action with id {approval_id}.")
-        # Inside BEGIN IMMEDIATE, so two reviewers clicking at once can't both get past here.
         if action.status != "pending_approval":
             raise AlreadyDecided(f"Action {approval_id} is {action.status}, not waiting.")
 
@@ -212,6 +217,7 @@ def decide_approval(
             # Check again with the order as it is now. It may have changed since the agent
             # asked: another refund went through, or the parcel was delivered. Ownership was
             # checked when the agent asked, and an order never changes owner.
+            store.lock_order(conn, action.order_id)
             order = store.get_order(conn, action.order_id)
             email = order.customer_email if order else ""
             decision = check_action(order, email, action.action_type, action.args, settings)

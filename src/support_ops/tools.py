@@ -11,7 +11,7 @@ again, and one bad call can't crash the run.
 import json
 from datetime import date
 
-from support_ops import guardrails, policies, store
+from support_ops import guardrails, pg_store, policies, store
 from support_ops.config import Settings
 from support_ops.schema import IncomingTicket, OrderRecord, TicketResolution
 
@@ -34,7 +34,7 @@ class SupportTools:
             if name == "get_order_details":
                 return self.get_order_details(args["order_id"])
             if name == "search_policy":
-                return {"sections": policies.search(self.settings, args["query"])}
+                return {"sections": search_policy(self.db, self.settings, args["query"])}
             if name in WRITE_TOOLS:
                 return self.write(name, args)
             return {"error": f"There is no tool called {name}."}
@@ -74,6 +74,13 @@ class SupportTools:
         )
         self.actions.append({"tool": action_type, "order_id": order_id, **result})
         return result
+
+
+def search_policy(db, settings: Settings, query: str) -> list[dict]:
+    """pgvector search when the data is in Postgres, word matching when it is in SQLite."""
+    if isinstance(db, pg_store.PgStore):
+        return pg_store.search_policy(db, settings, query)
+    return policies.search(settings, query)
 
 
 def order_view(order: OrderRecord) -> dict:
