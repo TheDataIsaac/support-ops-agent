@@ -90,8 +90,12 @@ def add_slack_routes(app: FastAPI, settings: Settings, db) -> None:
             raise HTTPException(status_code=401, detail=str(error))
         try:
             click = read_click(body)
-        except (KeyError, IndexError, ValueError) as error:
+        except (KeyError, IndexError, ValueError, TypeError, AttributeError) as error:
             raise HTTPException(status_code=400, detail=f"Can't read this click: {error}")
+
+        def read_existing(approval_id: str):
+            with db.reading() as conn:
+                return store.get_action(conn, approval_id)
 
         # decide_approval waits on the database, so it runs in a worker thread instead of
         # holding up the server's event loop.
@@ -104,7 +108,6 @@ def add_slack_routes(app: FastAPI, settings: Settings, db) -> None:
             raise HTTPException(status_code=404, detail=str(error))
         except AlreadyDecided:
             # A repeat: answer with how it was decided the first time, and change nothing.
-            with db.reading() as conn:
-                action = store.get_action(conn, click.approval_id)
+            action = await run_in_threadpool(read_existing, click.approval_id)
             return {"approval_id": action.id, "status": action.status, "duplicate": True}
         return {"approval_id": action.id, "status": action.status, "duplicate": False}

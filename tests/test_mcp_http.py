@@ -208,3 +208,15 @@ def test_mcp_is_off_without_a_secret(tmp_path: Path):
     client = TestClient(create_app(Settings(db_path=tmp_path / "support.db", _env_file=None)))
 
     assert client.post("/mcp", json=rpc("ping")).status_code == 503
+
+
+def test_non_object_tool_arguments_return_invalid_params(client, settings):
+    token = make_token(settings, "test", ALL_SCOPES)
+    response = client.post(
+        "/mcp",
+        json=rpc("tools/call", {"name": "get_order_details", "arguments": ["CC-1001"]}),
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["error"]["code"] == -32602

@@ -179,3 +179,10 @@ def test_slack_route_is_off_without_a_secret(tmp_path: Path):
     response = client.post("/webhooks/slack/interactions", content=b"payload=%7B%7D")
 
     assert response.status_code == 503
+
+
+def test_malformed_json_payload_returns_400(app):
+    client, _, _ = app
+    body = b"payload=null"
+
+    assert post(client, body, slack_headers(body)).status_code == 400

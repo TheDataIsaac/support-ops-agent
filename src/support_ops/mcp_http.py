@@ -237,8 +237,11 @@ def add_mcp_routes(app: FastAPI, settings: Settings, db) -> None:
             name = params.get("name")
             if name not in SCOPE_FOR_TOOL:
                 return rpc_error(request_id, -32602, f"Unknown tool: {name}")
+            arguments = params.get("arguments")
+            if arguments is not None and not isinstance(arguments, dict):
+                return rpc_error(request_id, -32602, "arguments must be a JSON object.")
             require_scope(claims, SCOPE_FOR_TOOL[name], settings)
-            output = run_tool(db, settings, name, params.get("arguments") or {})
+            output = run_tool(db, settings, name, arguments or {})
             content = [{"type": "text", "text": json.dumps(output)}]
             return result(request_id, {"content": content, "isError": "error" in output})
         return rpc_error(request_id, -32601, f"Method not found: {method}")
