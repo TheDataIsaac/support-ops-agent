@@ -27,3 +27,6 @@ class Settings(BaseSettings):
     mcp_jwt_secret: str = ""
     mcp_issuer: str = "https://auth.example.com"  # the OAuth server that signs access tokens
     mcp_resource_url: str = "http://127.0.0.1:8000/mcp"  # tokens must name this as audience
+
+    # The Slack approval buttons (slack.py). They stay off until a secret is set.
+    slack_signing_secret: str = ""

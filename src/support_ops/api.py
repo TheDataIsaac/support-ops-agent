@@ -1,5 +1,5 @@
 """The web service: the help desk webhook, the approval queue, orders and the audit log, plus
-the remote MCP server (mcp_http.py).
+the remote MCP server (mcp_http.py) and the Slack approval buttons (slack.py).
 
 Start it with `support serve`. FastAPI shows every endpoint at /docs.
 """
@@ -13,6 +13,7 @@ from support_ops.config import Settings
 from support_ops.guardrails import AlreadyDecided, ApprovalNotFound, decide_approval
 from support_ops.mcp_http import add_mcp_routes
 from support_ops.schema import ApprovalRecord, AuditEntry, IncomingTicket, OrderRecord, RunResult
+from support_ops.slack import add_slack_routes
 
 
 class Review(BaseModel):
@@ -66,4 +67,5 @@ def create_app(settings: Settings) -> FastAPI:
             return store.audit_for(conn, ticket_id)
 
     add_mcp_routes(app, settings, db)
+    add_slack_routes(app, settings, db)
     return app

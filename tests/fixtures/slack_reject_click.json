@@ -1,0 +1,93 @@
+{
+  "type": "block_actions",
+  "user": {
+    "id": "U07EXAMPLE1",
+    "username": "kim.reviewer",
+    "name": "kim.reviewer",
+    "team_id": "T05EXAMPLE1"
+  },
+  "api_app_id": "A06EXAMPLE2",
+  "token": "redacted",
+  "container": {
+    "type": "message",
+    "message_ts": "1765702800.123456",
+    "channel_id": "C06EXAMPLE3",
+    "is_ephemeral": false
+  },
+  "trigger_id": "7712345678901.5512345678901.0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+  "team": {
+    "id": "T05EXAMPLE1",
+    "domain": "cedar-clay-example"
+  },
+  "enterprise": null,
+  "is_enterprise_install": false,
+  "channel": {
+    "id": "C06EXAMPLE3",
+    "name": "support-approvals"
+  },
+  "message": {
+    "type": "message",
+    "subtype": "bot_message",
+    "text": "A refund is waiting for approval",
+    "ts": "1765702800.123456",
+    "bot_id": "B06EXAMPLE4",
+    "blocks": [
+      {
+        "type": "section",
+        "block_id": "summary",
+        "text": {
+          "type": "mrkdwn",
+          "text": "*issue_refund* on CC-1002: $148.00\n[refund.needs_approval] Refunds of $50.00 or more need a person.",
+          "verbatim": false
+        }
+      },
+      {
+        "type": "actions",
+        "block_id": "decision",
+        "elements": [
+          {
+            "type": "button",
+            "action_id": "approve",
+            "text": {
+              "type": "plain_text",
+              "text": "Approve",
+              "emoji": true
+            },
+            "style": "primary",
+            "value": "act_0000000000"
+          },
+          {
+            "type": "button",
+            "action_id": "reject",
+            "text": {
+              "type": "plain_text",
+              "text": "Reject",
+              "emoji": true
+            },
+            "style": "danger",
+            "value": "act_0000000000"
+          }
+        ]
+      }
+    ]
+  },
+  "state": {
+    "values": {}
+  },
+  "response_url": "https://hooks.slack.com/actions/T05EXAMPLE1/7712345678901/EXAMPLEtoken",
+  "actions": [
+    {
+      "action_id": "reject",
+      "block_id": "decision",
+      "text": {
+        "type": "plain_text",
+        "text": "Reject",
+        "emoji": true
+      },
+      "value": "act_0000000000",
+      "style": "danger",
+      "type": "button",
+      "action_ts": "1765702822.112233"
+    }
+  ]
+}
