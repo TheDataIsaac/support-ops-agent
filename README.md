@@ -294,7 +294,7 @@ is saved in `runs/`.
 - **Call latency per ticket:** 7.4s median (7.6s mean, range 5.6s to 12.1s) summed across logged model and tool calls; SQLite tool calls took 5ms median (max 9ms)
 - **Estimated API cost:** about $0.0011 per ticket ($0.11 per 100 tickets, $0.017 across all 15 tickets) calculated from the logged tokens at OpenAI's `gpt-5.6-luna` list price ($0.20 / $1.20 per 1M input/output tokens); the eval records token counts rather than live billing
 
-15 hand-written tickets is a small test set. Passing shows the rules held on these tickets, not on every ticket, and escalation still relies on model judgment. Full walkthrough and architecture notes live on the [case page](https://isaacjoresanya.com/work/support-ops-agent/).
+15 hand-written tickets is a small test set. Passing shows the rules held on these tickets, not on every ticket, and escalation still relies on model judgment. See the [build write-up](https://explainthedata.substack.com/p/just-do-the-refund-already) and [case page](https://isaacjoresanya.com/work/support-ops-agent/) for the full walkthrough and architecture notes.
 
 ## Limits
 
