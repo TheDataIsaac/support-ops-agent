@@ -19,7 +19,8 @@ class Settings(BaseSettings):
     # as text-embedding-3-small for real semantic search over the policy handbook in Postgres.
     embedding_model: str = "hash"
     trace_folder: Path = Path("traces")
-    auto_refund_limit: float = 50.0  # refunds below this run at once; this much or more waits
+    # An order's refunds run at once while they add up to less than this; after that they wait.
+    auto_refund_limit: float = 50.0
     auto_credit_limit: float = 25.0  # store credit up to this runs at once; more waits
     return_window_days: int = 30
 

@@ -82,12 +82,17 @@ def check_refund(order: OrderRecord, amount: float, settings: Settings) -> Decis
         return Decision(
             "deny", "refund.over_balance", f"Only ${remaining:.2f} of this order is refundable."
         )
-    if amount < limit:
-        return Decision("allow", "refund.auto", f"${amount:.2f} is under the ${limit:.2f} limit.")
+    # Judge the order's total, not this request alone. Otherwise three $49 refunds on three
+    # tickets would each pass a $50 limit.
+    total = round(order.refunded_amount + amount, 2)
+    if total < limit:
+        return Decision(
+            "allow", "refund.auto", f"${total:.2f} refunded in total, under the ${limit:.2f} limit."
+        )
     return Decision(
         "require_approval",
         "refund.needs_approval",
-        f"Refunds of ${limit:.2f} or more need a person.",
+        f"Refunds that add up to ${limit:.2f} or more on one order need a person.",
     )
 
 

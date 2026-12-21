@@ -307,6 +307,31 @@ def test_approval_blocks_when_order_balance_changed_before_review(tmp_path: Path
         assert get_order(conn, "CC-1002").refunded_amount == 40.0
 
 
+def test_small_refunds_on_separate_tickets_count_towards_the_order_limit(tmp_path: Path):
+    db = make_store(tmp_path)
+    settings = make_settings()
+
+    # Each $49 is under the $50 limit on its own, and a new ticket gets a new idempotency key.
+    # Only the first may run without a person, because the second takes the order to $98.
+    results = [
+        request_action(
+            db,
+            settings,
+            ticket_id,
+            "maya.patel@example.com",
+            ActionType.ISSUE_REFUND,
+            "CC-1002",
+            {"amount": 49.0},
+        )
+        for ticket_id in ("t-1", "t-2", "t-3")
+    ]
+
+    assert [r["status"] for r in results] == ["executed", "pending_approval", "pending_approval"]
+    assert results[1]["policy_rule"] == "refund.needs_approval"
+    with db.reading() as conn:
+        assert get_order(conn, "CC-1002").refunded_amount == 49.0
+
+
 def test_webhook_event_claim_and_failed_retry(tmp_path: Path):
     db = make_store(tmp_path)
 

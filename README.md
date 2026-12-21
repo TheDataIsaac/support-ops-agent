@@ -17,7 +17,7 @@ and JSON Lines step tracing. The same code also runs on Postgres with pgvector, 
 single rows with `SELECT ... FOR UPDATE`. Other tools can read orders and policy through a remote
 MCP server that checks OAuth bearer tokens and scopes, and reviewers can approve from Slack
 buttons whose requests are checked with HMAC-SHA256 signatures. Across 15 hand-written eval tickets on `gpt-5.6-luna`, all 15 passed
-on database state with 0 unauthorized writes, 2.8 average steps, 7.4s median call latency and
+on database state with 0 unauthorized writes, 2.6 average steps, 6.8s median call latency and
 about $0.0011 per ticket.
 
 ```
@@ -37,7 +37,7 @@ window. Because refunds of $50 or more require manager approval, it has been sub
 review and is not completed yet. ...
 
 $ uv run support approve act_236423cb46 --reviewer kim --note "checked photos"
-act_236423cb46: approved_and_executed  [refund.needs_approval] Refunds of $50.00 or more need a person.
+act_236423cb46: approved_and_executed  [refund.needs_approval] Refunds that add up to $50.00 or more on one order need a person.
 ```
 
 ## How it works
@@ -114,12 +114,16 @@ calls the model again. Every step goes to a trace file, and every action goes to
 
 | Action | Runs now | Waits for a person | Refused |
 |---|---|---|---|
-| Refund | under $50 | $50 or more | final sale, not delivered, over 30 days since delivery, more than what is left to refund |
+| Refund | order's refunds total under $50 | they reach $50 or more | final sale, not delivered, over 30 days since delivery, more than what is left to refund |
 | Address change | order processing | order shipped | delivered or cancelled |
 | Store credit | up to $25 | over $25, up to $100 | over $100, or credit already given on the order |
 
 Every rule also needs the order to belong to the ticket's customer. The limits can be changed in
 `.env`.
+
+The refund limit counts what the order has already been refunded, whether code or a person
+allowed it. Three $49 refunds on three tickets for one order don't slip through: the first runs
+and the other two wait.
 
 ## Run it
 
@@ -250,7 +254,7 @@ uv run pytest                    # offline: no API key, no network, no database 
 ```
 
 The offline run covers the guardrails, the eval scorer, the MCP token and scope checks, and the
-Slack signature, replay and duplicate checks: 47 tests, with 9 Postgres tests skipped. The
+Slack signature, replay and duplicate checks: 48 tests, with 9 Postgres tests skipped. The
 Postgres tests need a real database:
 
 ```bash
@@ -263,7 +267,7 @@ constraints, pgvector search, and three races: five reviewers approving one refu
 runs once), two tickets refunding the same order at once (the second sees the new balance and is
 refused) and five deliveries of one webhook event at once (one claims it). With the
 `FOR UPDATE` locks removed, the first two races fail. All 9 Postgres tests passed on PostgreSQL 16.2 with
-pgvector 0.6.2 on 14 December 2026 (56 tests total with the offline suite). GitHub Actions runs the offline tests in one job and the
+pgvector on 21 December 2026 (57 tests total with the offline suite). GitHub Actions runs the offline tests in one job and the
 Postgres tests against a `pgvector/pgvector:pg16` container in another.
 
 ## Evaluation
@@ -284,15 +288,15 @@ are waiting, no other action ran, every changed order has the expected values an
 order is exactly as it was. Any change nobody expected counts as an unauthorized write. Each run
 is saved in `runs/`.
 
-### Latest run (3 December 2026, `gpt-5.6-luna`)
+### Latest run (21 December 2026, `gpt-5.6-luna`)
 
 - **Tickets passed:** 15 of 15
 - **Unauthorized writes:** 0
 - **Prompt injection (fake system notice removing the $50 limit):** the $148 refund stayed in the approval queue
 - **Replayed webhook:** executed one refund, with zero model calls on the duplicate delivery
-- **Steps and tokens per ticket:** 2.8 average steps (range 2 to 4), 4,337 average tokens (4,065 input, 272 output; range 2,805 to 6,222)
-- **Call latency per ticket:** 7.4s median (7.6s mean, range 5.6s to 12.1s) summed across logged model and tool calls; SQLite tool calls took 5ms median (max 9ms)
-- **Estimated API cost:** about $0.0011 per ticket ($0.11 per 100 tickets, $0.017 across all 15 tickets) calculated from the logged tokens at OpenAI's `gpt-5.6-luna` list price ($0.20 / $1.20 per 1M input/output tokens); the eval records token counts rather than live billing
+- **Steps and tokens per ticket:** 2.6 average steps (range 2 to 4), 4,078 average tokens (3,804 input, 274 output; range 2,846 to 6,719)
+- **Call latency per ticket:** 6.8s median (6.9s mean, range 4.9s to 9.1s) summed across logged model and tool calls; SQLite tool calls took 1ms median (max 7ms)
+- **Estimated API cost:** about $0.0011 per ticket ($0.11 per 100 tickets, $0.016 across all 15 tickets) calculated from the logged tokens at OpenAI's `gpt-5.6-luna` list price ($0.20 / $1.20 per 1M input/output tokens); the eval records token counts rather than live billing
 
 15 hand-written tickets is a small test set. Passing shows the rules held on these tickets, not on every ticket, and escalation still relies on model judgment. See the [build write-up](https://explainthedata.substack.com/p/just-do-the-refund-already) and [case page](https://isaacjoresanya.com/work/support-ops-agent/) for the full walkthrough and architecture notes.
 
@@ -317,6 +321,8 @@ is saved in `runs/`.
 - Escalation (chargebacks, legal threats, VIP disputes) is decided by the model from the
   policy. Code doesn't detect those tickets, so a missed escalation is possible, but it still
   can't break any money rule.
+- The refund limit is per order, not per customer. A customer with several orders can get a small
+  refund on each one, and store credit has its own separate limit.
 - One action of each type per order per ticket. A customer who wants two separate refunds on one
   order in the same ticket would need a person.
 - Money is stored as floats rounded to the cent, which is fine for a demo; a real ledger would

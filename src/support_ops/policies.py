@@ -23,8 +23,9 @@ def handbook(settings: Settings) -> dict[str, str]:
             "[refund.final_sale]. Orders that haven't been delivered can't be refunded yet "
             f"[refund.not_delivered]. Refunds under {refund_limit} are issued straight away "
             f"[refund.auto]. Refunds of {refund_limit} or more wait for a manager to approve "
-            "them [refund.needs_approval]. Refund the amount the customer asks for, up to the "
-            "order total; don't add extra."
+            "them [refund.needs_approval]. Earlier refunds on the same order count towards that "
+            "limit. Refund the amount the customer asks for, up to the order total; don't add "
+            "extra."
         ),
         "Shipping address changes": (
             "While an order is processing, the address can be changed straight away "
