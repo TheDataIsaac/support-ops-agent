@@ -41,11 +41,16 @@ class AlreadyDecided(Exception):
     pass
 
 
+def owns(order: OrderRecord | None, customer_email: str) -> bool:
+    """True if the order exists and belongs to this customer."""
+    return order is not None and order.customer_email.lower() == customer_email.lower()
+
+
 def check_action(
     order: OrderRecord | None, customer_email: str, action_type: str, args: dict, settings: Settings
 ) -> Decision:
     """Decide one action. Reads nothing and changes nothing, so it is easy to test."""
-    if order is None or order.customer_email.lower() != customer_email.lower():
+    if not owns(order, customer_email):
         # The same answer whether the order doesn't exist or belongs to someone else, so the
         # agent can't use it to find out which order numbers are real.
         return Decision("deny", "ownership", "No order with this id belongs to this customer.")
@@ -150,13 +155,16 @@ def request_action(
     with db.transaction() as conn:
         # Postgres: hold this order's row so a second request for it waits its turn.
         store.lock_order(conn, order_id)
-        earlier = store.find_action(conn, key)
+        order = store.get_order(conn, order_id)
+        # Check ownership before looking for an earlier request. The key has no customer in it,
+        # and ticket ids come from the webhook, so someone reusing another customer's ticket id
+        # must get the ownership denial, not that customer's action.
+        earlier = store.find_action(conn, key) if owns(order, customer_email) else None
         if earlier:
             view = model_view(earlier)
             view["note"] = "This was already requested on this ticket, so nothing new was done."
             return view
 
-        order = store.get_order(conn, order_id)
         decision = check_action(order, customer_email, action_type, args, settings)
         status = {"allow": "executed", "require_approval": "pending_approval", "deny": "blocked"}
         status = status[decision.verdict]

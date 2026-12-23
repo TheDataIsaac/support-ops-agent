@@ -93,8 +93,10 @@ calls the model again. Every step goes to a trace file, and every action goes to
    numbers.
 4. **Each action happens once.** An action's key is ticket, action type and order. If the model
    calls the same tool twice, or the help desk sends the ticket again under a new event id, the
-   second request finds the first and does nothing new. Refused requests don't take the key, so
-   the agent can still try a corrected amount.
+   second request finds the first and does nothing new. Ownership is checked before that lookup,
+   so another customer reusing the same ticket id gets the ownership refusal, not the first
+   customer's action. Refused requests don't take the key, so the agent can still try a
+   corrected amount.
 5. **Each webhook event is handled once.** The first delivery claims the `event_id`. A repeat
    gets the stored result back with `duplicate: true` and no model calls. A repeat that arrives
    while the first is still running gets "already running". If a run crashes, the event is

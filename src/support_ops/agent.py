@@ -13,6 +13,7 @@ from pydantic import ValidationError
 
 from support_ops import store
 from support_ops.config import Settings
+from support_ops.guardrails import owns
 from support_ops.schema import IncomingTicket, RunResult, TicketResolution
 from support_ops.tools import TOOLS, SupportTools
 from support_ops.trace import PREVIEW_CHARS, Tracer, ms_since
@@ -161,7 +162,9 @@ def run_agent(ticket: IncomingTicket, settings: Settings, db: store.Store) -> Ru
                     )
                     resolution = None
                 else:
-                    resolution, problem = read_resolution(call.arguments, db, ticket.ticket_id)
+                    resolution, problem = read_resolution(
+                        call.arguments, db, ticket.ticket_id, ticket.customer_email
+                    )
                 if resolution:
                     tokens = (input_tokens, output_tokens)
                     return make_result(ticket, tools, tracer, resolution, step, "finished", tokens)
@@ -201,18 +204,23 @@ def safe_json(text: str) -> dict:
     return parsed if isinstance(parsed, dict) else {"value": parsed}
 
 
-def read_resolution(arguments: str, db: store.Store, ticket_id: str):
+def read_resolution(arguments: str, db: store.Store, ticket_id: str, customer_email: str):
     """Parse finish_ticket and check it against the database before accepting it.
 
     The model must not close a ticket as resolved while an action is still waiting for a
-    person, or say something is waiting when nothing is.
+    person, or say something is waiting when nothing is. Only this customer's orders count, so
+    another customer's action on a reused ticket id is never shown or required.
     """
     try:
         resolution = TicketResolution.model_validate_json(arguments)
     except ValidationError as error:
         return None, f"finish_ticket doesn't match the format: {error}"
     with db.reading() as conn:
-        waiting = store.list_actions(conn, status="pending_approval", ticket_id=ticket_id)
+        waiting = [
+            action
+            for action in store.list_actions(conn, status="pending_approval", ticket_id=ticket_id)
+            if owns(store.get_order(conn, action.order_id), customer_email)
+        ]
     pending = sorted(action.id for action in waiting)
     given = sorted(resolution.approval_ids)
     if pending and (resolution.outcome != "pending_approval" or given != pending):

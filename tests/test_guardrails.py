@@ -1,11 +1,13 @@
 """Offline tests for the plain-Python guardrails, approvals and SQLite idempotency."""
 
+import json
 import math
 from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
 
+from support_ops.agent import read_resolution
 from support_ops.config import Settings
 from support_ops.guardrails import (
     AlreadyDecided,
@@ -344,3 +346,30 @@ def test_webhook_event_claim_and_failed_retry(tmp_path: Path):
         assert claim_event(conn, "evt-2", "t-2") == ("new", None)
         finish_event(conn, "evt-2", "failed", "")
         assert claim_event(conn, "evt-2", "t-2") == ("new", None)
+
+
+def test_reused_ticket_id_does_not_give_another_customers_action(tmp_path: Path):
+    """The idempotency key has no customer in it, so ownership must be checked first."""
+    db = make_store(tmp_path)
+    settings = make_settings()
+    maya, tom = "maya.patel@example.com", "tom.okafor@example.com"
+    refund = ActionType.ISSUE_REFUND
+    paid = request_action(db, settings, "T-1", maya, refund, "CC-1001", {"amount": 34.0})
+    queued = request_action(db, settings, "T-1", maya, refund, "CC-1002", {"amount": 148.0})
+    assert (paid["status"], queued["status"]) == ("executed", "pending_approval")
+
+    # Tom sends a ticket with Maya's ticket id and asks about her orders.
+    for order_id in ["CC-1001", "CC-1002"]:
+        seen = request_action(db, settings, "T-1", tom, refund, order_id, {"amount": 34.0})
+        assert seen["status"] == "denied"
+        assert seen["policy_rule"] == "ownership"
+        assert "action_id" not in seen and "approval_id" not in seen
+
+    # Maya's waiting approval is not required, or shown, when Tom's run finishes.
+    declined = json.dumps(
+        {"outcome": "declined", "reply": "No such order.", "approval_ids": [], "internal_note": ""}
+    )
+    resolution, problem = read_resolution(declined, db, "T-1", tom)
+    assert problem == "" and resolution.outcome == "declined"
+    _, problem = read_resolution(declined, db, "T-1", maya)
+    assert queued["approval_id"] in problem  # for Maya it is still required
