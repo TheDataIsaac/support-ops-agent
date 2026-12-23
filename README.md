@@ -145,18 +145,22 @@ uv run support trace traces/<file>.jsonl
 Send the same ticket twice with `--event-id` to see a replayed webhook come back as a duplicate.
 
 Settings in `.env`: `LLM_MODEL`, `REASONING_EFFORT`, `MAX_STEPS`, `DB_PATH`,
-`AUTO_REFUND_LIMIT`, `AUTO_CREDIT_LIMIT` and `RETURN_WINDOW_DAYS`. The Postgres, MCP and Slack
-settings are in `.env.example`.
+`AUTO_REFUND_LIMIT`, `AUTO_CREDIT_LIMIT` and `RETURN_WINDOW_DAYS`. The Postgres, MCP, Slack and
+`STAFF_API_KEY` settings are in `.env.example`.
 
 ## The API
 
 `uv run support serve` starts it on port 8000. FastAPI lists every endpoint at `/docs`.
 
+The staff routes (approvals, orders and the audit log) stay off until `STAFF_API_KEY` is set,
+and then need that key in an `X-API-Key` header: no key gives 401, and an unset key gives 503.
+The MCP and Slack routes have their own checks (below). The ticket webhook has none; see Limits.
+
 | Endpoint | What it does |
 |---|---|
 | `POST /webhooks/ticket` | Takes `event_id`, `ticket_id`, `customer_email`, `subject` and `body`, and returns the run result. |
 | `GET /approvals` | Actions waiting for a person, with the proposed arguments, rule and reason. |
-| `POST /approvals/{id}/approve` | Body `{"reviewer": "...", "note": "..."}`. Runs the action if the rules still allow it. |
+| `POST /approvals/{id}/approve` | Body `{"reviewer": "...", "note": "..."}`. A blank reviewer is refused (422). Runs the action if the rules still allow it. |
 | `POST /approvals/{id}/reject` | Same body. Nothing changes. 404 for an unknown id, 409 if already decided. |
 | `GET /orders/{order_id}` | One order, as it is now. |
 | `GET /audit/{ticket_id}` | Everything that happened on a ticket, in order. |
@@ -255,8 +259,9 @@ Set `SLACK_SIGNING_SECRET` to turn it on. The test fixtures in `tests/fixtures/`
 uv run pytest                    # offline: no API key, no network, no database server
 ```
 
-The offline run covers the guardrails, the eval scorer, the MCP token and scope checks, and the
-Slack signature, replay and duplicate checks: 48 tests, with 9 Postgres tests skipped. The
+The offline run covers the guardrails, the eval scorer, the MCP token and scope checks, the
+staff key on the REST routes, and the Slack signature, replay and duplicate checks: 62 tests,
+with 9 Postgres tests skipped. The
 Postgres tests need a real database:
 
 ```bash
@@ -269,7 +274,7 @@ constraints, pgvector search, and three races: five reviewers approving one refu
 runs once), two tickets refunding the same order at once (the second sees the new balance and is
 refused) and five deliveries of one webhook event at once (one claims it). With the
 `FOR UPDATE` locks removed, the first two races fail. All 9 Postgres tests passed on PostgreSQL 16.2 with
-pgvector on 21 December 2026 (57 tests total with the offline suite). GitHub Actions runs the offline tests in one job and the
+pgvector on 21 December 2026, alongside the 48 offline tests of that time. GitHub Actions runs the offline tests in one job and the
 Postgres tests against a `pgvector/pgvector:pg16` container in another.
 
 ## Evaluation
@@ -306,9 +311,9 @@ is saved in `runs/`.
 
 - The webhook runs the agent before it responds, which takes a few seconds. A real help desk
   integration would queue the ticket and answer at once.
-- The ticket webhook trusts the sender address and has no signature check, and the REST approval
-  endpoints have no login. Both would be needed before real use. The Slack route is the signed
-  way to approve.
+- The ticket webhook trusts the sender address and has no signature check, which a real help
+  desk integration would need. The staff routes share one key with no per-person login, so the
+  reviewer name is whatever the caller types. The Slack route records the Slack user.
 - The MCP server checks tokens signed with a shared secret (HS256). With a real OAuth server it
   would check the server's public keys (RS256 from its JWKS URL) instead. There is no OAuth
   server here; `support mcp-token` stands in for one.

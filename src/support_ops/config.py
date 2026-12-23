@@ -31,3 +31,7 @@ class Settings(BaseSettings):
 
     # The Slack approval buttons (slack.py). They stay off until a secret is set.
     slack_signing_secret: str = ""
+
+    # The staff REST routes: approvals, orders and the audit log (api.py). They stay off until a
+    # key is set, and then every request must send it in the X-API-Key header.
+    staff_api_key: str = ""
