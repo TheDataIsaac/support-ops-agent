@@ -7,13 +7,14 @@ out of steps. `handle_ticket` wraps the loop so that each webhook event is handl
 
 import json
 import time
+from collections.abc import Iterable
 
 from openai import OpenAI
 from pydantic import ValidationError
 
 from support_ops import store
 from support_ops.config import Settings
-from support_ops.guardrails import owns
+from support_ops.guardrails import STATUS_FOR_MODEL, owns
 from support_ops.schema import IncomingTicket, RunResult, TicketResolution
 from support_ops.tools import TOOLS, SupportTools
 from support_ops.trace import PREVIEW_CHARS, Tracer, ms_since
@@ -163,7 +164,7 @@ def run_agent(ticket: IncomingTicket, settings: Settings, db: store.Store) -> Ru
                     resolution = None
                 else:
                     resolution, problem = read_resolution(
-                        call.arguments, db, ticket.ticket_id, ticket.customer_email
+                        call.arguments, db, ticket.ticket_id, ticket.customer_email, tools.actions
                     )
                 if resolution:
                     tokens = (input_tokens, output_tokens)
@@ -204,12 +205,20 @@ def safe_json(text: str) -> dict:
     return parsed if isinstance(parsed, dict) else {"value": parsed}
 
 
-def read_resolution(arguments: str, db: store.Store, ticket_id: str, customer_email: str):
+def read_resolution(
+    arguments: str,
+    db: store.Store,
+    ticket_id: str,
+    customer_email: str,
+    run_actions: Iterable[dict] = (),
+):
     """Parse finish_ticket and check it against the database before accepting it.
 
-    The model must not close a ticket as resolved while an action is still waiting for a
-    person, or say something is waiting when nothing is. Only this customer's orders count, so
-    another customer's action on a reused ticket id is never shown or required.
+    Three things are refused: closing a ticket while an action is still waiting for a person,
+    saying something is waiting when nothing is, and an outcome that doesn't match what
+    happened to `run_actions`, the actions this run asked for (see outcome_problem). Only this
+    customer's orders count, so another customer's action on a reused ticket id is never shown
+    or required.
     """
     try:
         resolution = TicketResolution.model_validate_json(arguments)
@@ -221,6 +230,7 @@ def read_resolution(arguments: str, db: store.Store, ticket_id: str, customer_em
             for action in store.list_actions(conn, status="pending_approval", ticket_id=ticket_id)
             if owns(store.get_order(conn, action.order_id), customer_email)
         ]
+        statuses = action_statuses(conn, run_actions)
     pending = sorted(action.id for action in waiting)
     given = sorted(resolution.approval_ids)
     if pending and (resolution.outcome != "pending_approval" or given != pending):
@@ -234,7 +244,50 @@ def read_resolution(arguments: str, db: store.Store, ticket_id: str, customer_em
             "Nothing on this ticket is waiting for approval. Choose another outcome and leave "
             "approval_ids empty."
         )
-    return resolution, ""
+    problem = outcome_problem(resolution.outcome, statuses)
+    return (None, problem) if problem else (resolution, "")
+
+
+def action_statuses(conn, run_actions: Iterable[dict]) -> dict[tuple[str, str], str]:
+    """How each action this run asked for stands now, keyed by tool and order id.
+
+    A later request replaces an earlier one for the same tool and order, so a $999 refund that
+    was denied and then corrected to $34 counts as executed. An action that was waiting is read
+    from the database again, because a person may have decided it while the run was going on.
+    """
+    statuses = {}
+    for action in run_actions:
+        status = action["status"]
+        if status == "pending_approval":
+            status = STATUS_FOR_MODEL[store.get_action(conn, action["approval_id"]).status]
+        statuses[action["tool"], action["order_id"]] = status
+    return statuses
+
+
+def outcome_problem(outcome: str, statuses: dict[tuple[str, str], str]) -> str:
+    """What is wrong with this outcome, given how the run's actions ended. Empty if nothing is.
+
+    - resolved is refused if any action didn't run.
+    - declined is refused if every action ran.
+    - escalated is always fine. It only asks for a person, and a false alarm there is cheaper
+      than keeping a ticket away from someone who should see it.
+    """
+    not_done = [
+        f"{tool} on {order_id}: {status}"
+        for (tool, order_id), status in statuses.items()
+        if status != "executed"
+    ]
+    if outcome == "resolved" and not_done:
+        return (
+            f"These actions did not run: {'; '.join(not_done)}. Set outcome to declined, or to "
+            "escalated if a person should take over, and tell the customer what was not done."
+        )
+    if outcome == "declined" and statuses and not not_done:
+        return (
+            "Everything you asked for ran, so this ticket isn't declined. Set outcome to resolved "
+            "and tell the customer what was done."
+        )
+    return ""
 
 
 def make_result(ticket, tools, tracer, resolution, steps, stopped, tokens) -> RunResult:

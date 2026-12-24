@@ -16,6 +16,7 @@ from openai.types.responses import ResponseFunctionToolCall
 from support_ops import agent
 from support_ops.api import create_app
 from support_ops.config import Settings
+from support_ops.guardrails import decide_approval
 from support_ops.store import Store, audit_for, get_order, list_actions, seed_demo_data
 
 MAYA = "maya.patel@example.com"
@@ -219,3 +220,91 @@ def test_finish_in_the_same_turn_as_an_action_is_refused(shop):
     assert "Read the other tool results first" in model.last_tool_result()["error"]
     assert response.json()["steps"] == 2
     assert shop.refunded("CC-1001") == 34.0
+
+
+# Closing a ticket: the outcome has to match what happened to the actions
+
+
+def test_refused_refund_cannot_be_closed_as_resolved(shop):
+    response, model = shop.send(
+        refund("CC-1001", 999.0),
+        finish("resolved", "Your $999 refund is done."),
+        finish("declined", "I can't refund $999 on this order."),
+    )
+
+    problem = model.last_tool_result()["error"]
+    assert "issue_refund on CC-1001: denied" in problem
+    assert response.json()["outcome"] == "declined"
+    assert response.json()["reply"] == "I can't refund $999 on this order."
+    assert shop.refunded("CC-1001") == 0.0
+
+
+def test_corrected_refund_that_ran_can_be_resolved(shop):
+    response, _ = shop.send(refund("CC-1001", 999.0), refund("CC-1001", 34.0), finish("resolved"))
+
+    assert [action["status"] for action in response.json()["actions"]] == ["denied", "executed"]
+    assert response.json()["outcome"] == "resolved"
+    assert response.json()["steps"] == 3  # accepted first time
+
+
+def test_one_refusal_among_several_actions_still_blocks_resolved(shop):
+    response, model = shop.send(
+        refund("CC-1001", 34.0),  # runs
+        refund("CC-1002", 999.0),  # refused
+        finish("resolved", "Both refunds are done."),
+        finish("declined", "I refunded the mugs, but not the duvet cover."),
+    )
+
+    problem = model.last_tool_result()["error"]
+    assert "CC-1002" in problem and "CC-1001" not in problem
+    assert response.json()["outcome"] == "declined"
+
+
+def test_write_that_failed_cannot_be_closed_as_resolved(shop, monkeypatch):
+    def locked(*_):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr("support_ops.guardrails.request_action", locked)
+    response, model = shop.send(
+        refund("CC-1001", 34.0), finish("resolved", "Your refund is done."), finish("escalated")
+    )
+
+    assert "issue_refund on CC-1001: failed" in model.last_tool_result()["error"]
+    assert response.json()["outcome"] == "escalated"
+
+
+def test_ticket_cannot_be_declined_after_everything_ran(shop):
+    response, model = shop.send(
+        refund("CC-1001", 34.0), finish("declined", "Sorry, no."), finish("resolved")
+    )
+
+    assert "Everything you asked for ran" in model.last_tool_result()["error"]
+    assert response.json()["outcome"] == "resolved"
+
+
+@pytest.mark.parametrize("amount", [34.0, 999.0])  # one runs, one is refused
+def test_a_ticket_can_always_be_handed_to_a_person_when_nothing_waits(shop, amount):
+    response, _ = shop.send(refund("CC-1001", amount), finish("escalated"))
+
+    assert response.json()["outcome"] == "escalated"
+    assert response.json()["steps"] == 2
+
+
+def test_refund_rejected_by_a_person_mid_run_cannot_be_resolved(shop):
+    def reject_then_resolve(result):
+        decide_approval(shop.db, shop.settings, result["approval_id"], False, "kim", "no photos")
+        return finish("resolved", "Your refund is done.")
+
+    response, model = shop.send(refund("CC-1002", 148.0), reject_then_resolve, finish("declined"))
+
+    assert "issue_refund on CC-1002: rejected" in model.last_tool_result()["error"]
+    assert response.json()["outcome"] == "declined"
+
+
+def test_refusal_on_an_earlier_message_does_not_block_a_later_one(shop):
+    shop.send(refund("CC-1001", 999.0), finish("declined"), event_id="evt-1")
+    # The customer writes back on the same ticket with a plain question.
+    later, _ = shop.send(finish("resolved", "We're open until six."), event_id="evt-2")
+
+    assert later.json()["outcome"] == "resolved"
+    assert later.json()["steps"] == 1

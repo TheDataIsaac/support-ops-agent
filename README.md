@@ -105,10 +105,18 @@ calls the model again. Every step goes to a trace file, and every action goes to
    change: another refund lands, the parcel is delivered. `decide_approval` runs the same checks
    on the order as it is now, inside `BEGIN IMMEDIATE`, and blocks the action if it is no longer
    allowed. The same lock means two reviewers clicking approve at once can't run it twice.
-7. **The model can't close a ticket with a false outcome.** Before `finish_ticket` is accepted,
-   code looks up the ticket's waiting actions. If anything is waiting, the outcome must be
-   `pending_approval` and must list those ids. If the model gets it wrong, it gets an error back
-   and fixes its answer.
+7. **The outcome has to match what happened.** The model can't close a ticket with an outcome
+   the database contradicts. Before `finish_ticket` is accepted, `read_resolution` in `agent.py`
+   checks it:
+   - If anything on the ticket is waiting, the outcome must be `pending_approval` and must list
+     exactly those ids.
+   - If an action this run asked for was denied, rejected or failed, the outcome can't be
+     `resolved`. A corrected request for the same order that then ran clears this.
+   - If every action this run asked for ran, the outcome can't be `declined`.
+
+   `escalated` is accepted whenever nothing is waiting, even after an action ran, because it only
+   asks for a person to look. If the model gets the outcome wrong, it gets an error back and
+   fixes its answer. This checks the outcome, not the wording of the reply (see Limits).
 8. **The database has the last word.** A `CHECK` constraint refuses any refund total above the
    order total, even if a bug got past everything else.
 
@@ -324,6 +332,9 @@ is saved in `runs/`.
   both databases so the two return identical records.
 - If the process is killed mid-run (not an exception, a hard stop), its event stays marked
   "processing" and repeats of it get "already running" until someone clears it.
+- Code checks a ticket's outcome, not the words in the reply. The model could still describe a
+  refused refund wrongly in a `declined` reply, or promise something it never asked for. The
+  audit log shows what really ran.
 - Refunds and credit only change numbers in the database. No payment provider is called.
 - Escalation (chargebacks, legal threats, VIP disputes) is decided by the model from the
   policy. Code doesn't detect those tickets, so a missed escalation is possible, but it still

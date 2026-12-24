@@ -61,6 +61,10 @@ class SupportTools:
 
     def write(self, action_type: str, args: dict) -> dict:
         order_id = args.pop("order_id")
+        # Recorded as failed until the guardrails answer, so a write that crashes is not
+        # forgotten and the ticket can't close as resolved.
+        action = {"tool": action_type, "order_id": order_id, "status": "failed", "policy_rule": ""}
+        self.actions.append(action)
         if "amount" in args:
             args["amount"] = round(float(args["amount"]), 2)
         result = guardrails.request_action(
@@ -72,7 +76,7 @@ class SupportTools:
             order_id,
             args,
         )
-        self.actions.append({"tool": action_type, "order_id": order_id, **result})
+        action.update(result)
         return result
 
 
