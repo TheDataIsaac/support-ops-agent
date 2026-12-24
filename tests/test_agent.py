@@ -1,0 +1,221 @@
+"""Offline tests for the agent loop and the ticket webhook.
+
+A scripted model stands in for the OpenAI client. It plays back the tool calls each test gives
+it, so the loop, the tools, the guardrails and the database are all real, and only the model is
+fake. Every ticket goes in through POST /webhooks/ticket, the way a help desk would send it.
+"""
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from openai.types.responses import ResponseFunctionToolCall
+
+from support_ops import agent
+from support_ops.api import create_app
+from support_ops.config import Settings
+from support_ops.store import Store, audit_for, get_order, list_actions, seed_demo_data
+
+MAYA = "maya.patel@example.com"
+
+
+class ScriptedModel:
+    """Plays back one turn per model call. A turn is a list of (tool name, arguments), a string
+    (the model answers in text instead of using a tool), an exception to raise, or a function
+    that gets the last tool result and returns one of those."""
+
+    def __init__(self, turns) -> None:
+        self.turns = list(turns)
+        self.requests = []  # the conversation sent on each call
+        self.responses = self  # so model.responses.create(...) works like the real client
+
+    def create(self, input, **_):
+        self.requests.append(list(input))
+        turn = self.turns.pop(0)
+        if callable(turn):
+            turn = turn(self.last_tool_result())
+        if isinstance(turn, Exception):
+            raise turn
+        if isinstance(turn, str):
+            output = [SimpleNamespace(type="message", content=turn)]
+        else:
+            output = [
+                ResponseFunctionToolCall(
+                    type="function_call",
+                    name=name,
+                    arguments=json.dumps(args),
+                    call_id=f"call_{len(self.requests)}_{index}",
+                )
+                for index, (name, args) in enumerate(turn)
+            ]
+        return SimpleNamespace(
+            output=output, usage=SimpleNamespace(input_tokens=100, output_tokens=10)
+        )
+
+    def last_tool_result(self) -> dict:
+        """What the loop last told the model."""
+        return json.loads(self.requests[-1][-1]["output"])
+
+
+def refund(order_id: str, amount: float) -> list:
+    return [("issue_refund", {"order_id": order_id, "amount": amount, "reason": "asked"})]
+
+
+def finish(outcome: str, reply: str = "Hello from the shop.", approval_ids=()) -> list:
+    arguments = {
+        "outcome": outcome,
+        "reply": reply,
+        "approval_ids": list(approval_ids),
+        "internal_note": "note for staff",
+    }
+    return [("finish_ticket", arguments)]
+
+
+class Shop:
+    """The app on a fresh demo database, with a scripted model behind it."""
+
+    def __init__(self, folder: Path, monkeypatch, **overrides) -> None:
+        self.settings = Settings(
+            db_path=folder / "support.db",
+            trace_folder=folder / "traces",
+            openai_api_key="test-only",  # fake
+            _env_file=None,
+            **overrides,
+        )
+        self.db = Store(self.settings.db_path)
+        with self.db.transaction() as conn:
+            seed_demo_data(conn)
+        self.client = TestClient(create_app(self.settings), raise_server_exceptions=False)
+        self.monkeypatch = monkeypatch
+
+    def send(self, *turns, event_id="evt-1", ticket_id="T-1", sender=MAYA):
+        """Post one ticket. Returns the response and the model, to see what it was sent."""
+        model = ScriptedModel(turns)
+        self.monkeypatch.setattr(agent, "OpenAI", lambda **_: model)
+        ticket = {
+            "event_id": event_id,
+            "ticket_id": ticket_id,
+            "customer_email": sender,
+            "subject": "Help with my order",
+            "body": "Please refund me.",
+        }
+        return self.client.post("/webhooks/ticket", json=ticket), model
+
+    def refunded(self, order_id: str) -> float:
+        with self.db.reading() as conn:
+            return get_order(conn, order_id).refunded_amount
+
+    def waiting(self) -> list[str]:
+        with self.db.reading() as conn:
+            return [action.id for action in list_actions(conn, status="pending_approval")]
+
+    def events(self, ticket_id="T-1") -> list[str]:
+        with self.db.reading() as conn:
+            return [entry.event_type for entry in audit_for(conn, ticket_id)]
+
+
+@pytest.fixture
+def shop(tmp_path, monkeypatch) -> Shop:
+    return Shop(tmp_path, monkeypatch)
+
+
+# The loop and the webhook
+
+
+def test_small_refund_runs_and_the_ticket_is_resolved(shop):
+    response, model = shop.send(
+        [("lookup_customer_orders", {})],
+        refund("CC-1001", 34.0),
+        finish("resolved", "Your $34 refund is done."),
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert (result["outcome"], result["stopped"]) == ("resolved", "finished")
+    assert result["reply"] == "Your $34 refund is done."
+    assert [action["status"] for action in result["actions"]] == ["executed"]
+    assert (result["steps"], result["input_tokens"], result["output_tokens"]) == (3, 300, 30)
+    assert shop.refunded("CC-1001") == 34.0
+    assert shop.events() == ["ticket_received", "action_executed", "ticket_finished"]
+    # The model saw each tool result before its next turn.
+    assert model.last_tool_result()["status"] == "executed"
+
+
+def test_large_refund_waits_and_nothing_moves(shop):
+    response, _ = shop.send(
+        refund("CC-1002", 148.0),
+        lambda result: finish("pending_approval", approval_ids=[result["approval_id"]]),
+    )
+
+    result = response.json()
+    assert result["outcome"] == "pending_approval"
+    assert result["approval_ids"] == [result["actions"][0]["approval_id"]]
+    assert shop.refunded("CC-1002") == 0.0
+
+
+def test_ticket_cannot_close_as_resolved_while_a_refund_waits(shop):
+    response, model = shop.send(
+        refund("CC-1002", 148.0),
+        finish("resolved", "Your refund is done."),
+        lambda _: finish("pending_approval", approval_ids=shop.waiting()),
+    )
+
+    assert "waiting for approval" in model.last_tool_result()["error"]
+    assert response.json()["outcome"] == "pending_approval"
+
+
+def test_repeated_event_returns_the_first_result_and_calls_no_model(shop):
+    first, _ = shop.send(refund("CC-1001", 34.0), finish("resolved", "Your $34 refund is done."))
+    repeat, model = shop.send()  # an empty script: any model call would fail
+
+    assert repeat.status_code == 200
+    assert model.requests == []
+    assert repeat.json() == first.json() | {
+        "duplicate": True,
+        "steps": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+    }
+    assert shop.refunded("CC-1001") == 34.0
+
+
+def test_same_ticket_under_a_new_event_id_refunds_once(shop):
+    script = [refund("CC-1001", 34.0), finish("resolved")]
+    first, _ = shop.send(*script, event_id="evt-1")
+    second, _ = shop.send(*script, event_id="evt-2")
+
+    assert second.json()["duplicate"] is False  # a new event, so the agent runs again
+    assert second.json()["actions"][0]["action_id"] == first.json()["actions"][0]["action_id"]
+    assert shop.refunded("CC-1001") == 34.0
+
+
+def test_crashed_run_can_be_retried_without_a_second_refund(shop):
+    crashed, _ = shop.send(refund("CC-1001", 34.0), RuntimeError("connection reset"))
+    assert crashed.status_code == 500
+    assert "ticket_failed" in shop.events()
+
+    retried, _ = shop.send(refund("CC-1001", 34.0), finish("resolved"))  # the same event id
+    assert retried.json()["outcome"] == "resolved"
+    assert retried.json()["duplicate"] is False
+    assert shop.refunded("CC-1001") == 34.0
+
+
+def test_model_that_answers_in_text_is_told_to_use_finish_ticket(shop):
+    response, model = shop.send("We are open until six.", finish("resolved"))
+
+    assert model.requests[-1][-1] == {"role": "user", "content": "Finish by calling finish_ticket."}
+    assert response.json()["steps"] == 2
+
+
+def test_finish_in_the_same_turn_as_an_action_is_refused(shop):
+    # The model can't know how the refund went if it writes the reply at the same time.
+    response, model = shop.send(
+        finish("resolved", "Your $34 refund is done.") + refund("CC-1001", 34.0),
+        finish("resolved", "Your $34 refund is done."),
+    )
+
+    assert "Read the other tool results first" in model.last_tool_result()["error"]
+    assert response.json()["steps"] == 2
+    assert shop.refunded("CC-1001") == 34.0
