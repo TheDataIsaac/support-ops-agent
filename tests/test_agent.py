@@ -308,3 +308,36 @@ def test_refusal_on_an_earlier_message_does_not_block_a_later_one(shop):
 
     assert later.json()["outcome"] == "resolved"
     assert later.json()["steps"] == 1
+
+
+# Running out of steps
+
+
+def test_step_limit_keeps_the_waiting_refund_and_sends_a_holding_reply(tmp_path, monkeypatch):
+    shop = Shop(tmp_path, monkeypatch, max_steps=2)
+    response, _ = shop.send(refund("CC-1002", 148.0), [("lookup_customer_orders", {})])
+
+    result = response.json()
+    assert (result["outcome"], result["stopped"]) == ("escalated", "step limit")
+    assert result["approval_ids"] == shop.waiting() != []
+    assert "member of our team" in result["reply"]
+    assert "waiting for a staff member" in result["reply"]
+    assert shop.refunded("CC-1002") == 0.0
+
+    # The help desk may deliver the event again. It gets the same reply, not a blank one.
+    repeat, _ = shop.send()
+    assert repeat.json()["duplicate"] is True
+    assert repeat.json()["reply"] == result["reply"]
+    assert repeat.json()["approval_ids"] == result["approval_ids"]
+
+
+def test_model_that_insists_on_a_false_outcome_is_handed_to_a_person(tmp_path, monkeypatch):
+    shop = Shop(tmp_path, monkeypatch, max_steps=3)
+    lie = finish("resolved", "Your $999 refund is done.")
+    response, _ = shop.send(refund("CC-1001", 999.0), lie, lie)
+
+    result = response.json()
+    assert (result["outcome"], result["stopped"]) == ("escalated", "step limit")
+    assert result["approval_ids"] == []
+    assert "member of our team" in result["reply"]
+    assert "refund" not in result["reply"]  # nothing is waiting, so nothing is promised

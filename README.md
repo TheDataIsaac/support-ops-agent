@@ -117,6 +117,9 @@ calls the model again. Every step goes to a trace file, and every action goes to
    `escalated` is accepted whenever nothing is waiting, even after an action ran, because it only
    asks for a person to look. If the model gets the outcome wrong, it gets an error back and
    fixes its answer. This checks the outcome, not the wording of the reply (see Limits).
+
+   If the model runs out of steps (`MAX_STEPS`), code closes the ticket as `escalated`. The
+   customer gets a fixed holding reply, and the result lists any approvals still waiting.
 8. **The database has the last word.** A `CHECK` constraint refuses any refund total above the
    order total, even if a bug got past everything else.
 

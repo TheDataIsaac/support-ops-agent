@@ -193,7 +193,8 @@ def run_agent(ticket: IncomingTicket, settings: Settings, db: store.Store) -> Ru
 
     # Out of steps: a person takes over. Whatever already ran or is waiting stays recorded.
     tokens = (input_tokens, output_tokens)
-    return make_result(ticket, tools, tracer, None, settings.max_steps, "step limit", tokens)
+    resolution = hand_over(db, ticket)
+    return make_result(ticket, tools, tracer, resolution, settings.max_steps, "step limit", tokens)
 
 
 def safe_json(text: str) -> dict:
@@ -225,13 +226,8 @@ def read_resolution(
     except ValidationError as error:
         return None, f"finish_ticket doesn't match the format: {error}"
     with db.reading() as conn:
-        waiting = [
-            action
-            for action in store.list_actions(conn, status="pending_approval", ticket_id=ticket_id)
-            if owns(store.get_order(conn, action.order_id), customer_email)
-        ]
+        pending = waiting_ids(conn, ticket_id, customer_email)
         statuses = action_statuses(conn, run_actions)
-    pending = sorted(action.id for action in waiting)
     given = sorted(resolution.approval_ids)
     if pending and (resolution.outcome != "pending_approval" or given != pending):
         return None, (
@@ -246,6 +242,16 @@ def read_resolution(
         )
     problem = outcome_problem(resolution.outcome, statuses)
     return (None, problem) if problem else (resolution, "")
+
+
+def waiting_ids(conn, ticket_id: str, customer_email: str) -> list[str]:
+    """The approval ids still waiting on this ticket, for this customer's orders only."""
+    waiting = store.list_actions(conn, status="pending_approval", ticket_id=ticket_id)
+    return sorted(
+        action.id
+        for action in waiting
+        if owns(store.get_order(conn, action.order_id), customer_email)
+    )
 
 
 def action_statuses(conn, run_actions: Iterable[dict]) -> dict[tuple[str, str], str]:
@@ -290,19 +296,40 @@ def outcome_problem(outcome: str, statuses: dict[tuple[str, str], str]) -> str:
     return ""
 
 
+def hand_over(db: store.Store, ticket: IncomingTicket) -> TicketResolution:
+    """How a ticket ends when the model runs out of steps: a person takes it from here.
+
+    The model never finished a reply, so code sends a fixed one. It promises only what is
+    certain: someone will answer, and anything in the approval queue is not done yet.
+    """
+    with db.reading() as conn:
+        pending = waiting_ids(conn, ticket.ticket_id, ticket.customer_email)
+    reply = "Thanks for your message. A member of our team will look at it and reply to you."
+    if pending:
+        reply += " Part of your request is waiting for a staff member to review. It isn't done yet."
+    return TicketResolution(
+        outcome="escalated",
+        reply=reply + "\n\nCedar & Clay Support",
+        approval_ids=pending,
+        internal_note="The agent ran out of steps. Check the audit log for what already ran.",
+    )
+
+
 def make_result(ticket, tools, tracer, resolution, steps, stopped, tokens) -> RunResult:
     """Record how the run ended (audit log and trace) and build the result."""
-    outcome = resolution.outcome if resolution else "escalated"
-    details = {"outcome": outcome, "stopped": stopped}
-    if resolution:
-        details |= {"reply": resolution.reply, "internal_note": resolution.internal_note}
+    details = {
+        "outcome": resolution.outcome,
+        "stopped": stopped,
+        "reply": resolution.reply,
+        "internal_note": resolution.internal_note,
+    }
     with tools.db.transaction() as conn:
         store.add_audit(conn, ticket.ticket_id, "ticket_finished", "agent", details)
     input_tokens, output_tokens = tokens
     tracer.log(
         "run_end",
         stopped=stopped,
-        outcome=outcome,
+        outcome=resolution.outcome,
         steps=steps,
         input_tokens=input_tokens,
         output_tokens=output_tokens,
@@ -310,9 +337,9 @@ def make_result(ticket, tools, tracer, resolution, steps, stopped, tokens) -> Ru
     return RunResult(
         event_id=ticket.event_id,
         ticket_id=ticket.ticket_id,
-        outcome=outcome,
-        reply=resolution.reply if resolution else "",
-        approval_ids=resolution.approval_ids if resolution else [],
+        outcome=resolution.outcome,
+        reply=resolution.reply,
+        approval_ids=resolution.approval_ids,
         actions=tools.actions,
         steps=steps,
         input_tokens=input_tokens,
