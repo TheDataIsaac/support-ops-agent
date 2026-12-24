@@ -95,8 +95,9 @@ calls the model again. Every step goes to a trace file, and every action goes to
    calls the same tool twice, or the help desk sends the ticket again under a new event id, the
    second request finds the first and does nothing new. Ownership is checked before that lookup,
    so another customer reusing the same ticket id gets the ownership refusal, not the first
-   customer's action. Refused requests don't take the key, so the agent can still try a
-   corrected amount.
+   customer's action. A request the rules refuse doesn't keep the key, whether it is refused at
+   once or at approval (6), so the agent can still try a corrected amount. One a person rejects
+   does keep it, so the agent can't ask again on that ticket.
 5. **Each webhook event is handled once.** The first delivery claims the `event_id`. A repeat
    gets the stored result back with `duplicate: true` and no model calls. A repeat that arrives
    while the first is still running gets "already running". If a run crashes, the event is

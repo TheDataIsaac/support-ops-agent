@@ -257,6 +257,10 @@ def decide_action(conn, action_id, status, policy_rule, reason, reviewer, note) 
         " decision_note = ?, decided_at = ? WHERE id = ?",
         (status, policy_rule, reason, reviewer, note, now(), action_id),
     )
+    if status == "blocked":
+        # Nothing ran, so give the key back, as for a request blocked at the start. A rejected
+        # action keeps its key: a person said no, and the agent must not ask again.
+        conn.execute("UPDATE actions SET idempotency_key = NULL WHERE id = ?", (action_id,))
 
 
 def as_record(row) -> ApprovalRecord:

@@ -373,3 +373,37 @@ def test_reused_ticket_id_does_not_give_another_customers_action(tmp_path: Path)
     assert problem == "" and resolution.outcome == "declined"
     _, problem = read_resolution(declined, db, "T-1", maya)
     assert queued["approval_id"] in problem  # for Maya it is still required
+
+
+def test_approval_blocked_at_review_lets_a_corrected_refund_run(tmp_path: Path):
+    db = make_store(tmp_path)
+    settings = make_settings()
+    maya, refund = "maya.patel@example.com", ActionType.ISSUE_REFUND
+
+    queued = request_action(db, settings, "t-1", maya, refund, "CC-1002", {"amount": 148.0})
+    # Another ticket refunds $40 first, so the queued $148 is more than the $108 left.
+    request_action(db, settings, "t-2", maya, refund, "CC-1002", {"amount": 40.0})
+    decided = decide_approval(db, settings, queued["approval_id"], True, "kim", "approved late")
+    assert decided.status == "blocked"
+
+    # The blocked $148 gave its key back, so $108 on the same ticket is a new request.
+    corrected = request_action(db, settings, "t-1", maya, refund, "CC-1002", {"amount": 108.0})
+    assert corrected["status"] == "pending_approval"
+    assert corrected["approval_id"] != queued["approval_id"]
+    approved = decide_approval(db, settings, corrected["approval_id"], True, "kim", "ok")
+    assert approved.status == "approved_and_executed"
+    with db.reading() as conn:
+        assert get_order(conn, "CC-1002").refunded_amount == 148.0
+
+
+def test_refund_rejected_by_a_person_cannot_be_asked_for_again(tmp_path: Path):
+    db = make_store(tmp_path)
+    settings = make_settings()
+    maya, refund = "maya.patel@example.com", ActionType.ISSUE_REFUND
+
+    queued = request_action(db, settings, "t-1", maya, refund, "CC-1002", {"amount": 148.0})
+    decide_approval(db, settings, queued["approval_id"], False, "kim", "no")
+
+    # A person said no, so the key stays taken and the agent can't try a smaller amount.
+    again = request_action(db, settings, "t-1", maya, refund, "CC-1002", {"amount": 49.0})
+    assert again["status"] == "rejected"
