@@ -121,6 +121,18 @@ def test_wrong_secret_and_missing_headers_are_refused(app):
     assert refunded(db) == 0.0
 
 
+def test_signature_with_an_accented_letter_is_refused_not_a_crash(app):
+    client, db, approval_id = app
+    body = click_body("slack_approve_click.json", approval_id)
+    headers = slack_headers(body) | {"X-Slack-Signature": "v0=é".encode()}
+
+    response = post(client, body, headers)
+
+    assert response.status_code == 401
+    assert response.json()["detail"] == "The signature doesn't match."
+    assert refunded(db) == 0.0
+
+
 def test_stale_timestamp_replay_is_refused(app):
     client, db, approval_id = app
     body = click_body("slack_approve_click.json", approval_id)

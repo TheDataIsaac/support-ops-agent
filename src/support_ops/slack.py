@@ -53,7 +53,8 @@ def verify_signature(secret: str, timestamp: str, body: bytes, signature: str) -
     expected = "v0=" + hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
     # compare_digest takes as long when the first character differs as when the last one does,
     # so an attacker can't time the replies to guess the signature one character at a time.
-    if not hmac.compare_digest(expected, signature):
+    # Compared as bytes, because with text it raises an error on any letter outside ASCII.
+    if not hmac.compare_digest(expected.encode(), signature.encode()):
         raise BadSignature("The signature doesn't match.")
 
 
