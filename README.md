@@ -271,10 +271,10 @@ Set `SLACK_SIGNING_SECRET` to turn it on. The test fixtures in `tests/fixtures/`
 uv run pytest                    # offline: no API key, no network, no database server
 ```
 
-The offline run covers the guardrails, the eval scorer, the MCP token and scope checks, the
-staff key on the REST routes, and the Slack signature, replay and duplicate checks: 62 tests,
-with 9 Postgres tests skipped. The
-Postgres tests need a real database:
+The offline run covers the guardrails, the agent loop and ticket webhook (with a scripted model in
+place of OpenAI), the tools, the eval scorer, the MCP token and scope checks, the staff key on the
+REST routes, and the Slack signature, replay and duplicate checks: 94 tests, with 9 Postgres
+tests skipped. The Postgres tests need a real database:
 
 ```bash
 docker compose up -d
