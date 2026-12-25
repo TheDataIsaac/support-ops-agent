@@ -273,7 +273,7 @@ uv run pytest                    # offline: no API key, no network, no database 
 
 The offline run covers the guardrails, the agent loop and ticket webhook (with a scripted model in
 place of OpenAI), the tools, the eval scorer, the MCP token and scope checks, the staff key on the
-REST routes, and the Slack signature, replay and duplicate checks: 94 tests, with 9 Postgres
+REST routes, and the Slack signature, replay and duplicate checks: 104 tests, with 9 Postgres
 tests skipped. The Postgres tests need a real database:
 
 ```bash
