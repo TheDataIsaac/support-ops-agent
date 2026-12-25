@@ -58,7 +58,12 @@ amounts), never guesses. Sign off as "Cedar & Clay Support".
 """
 
 
-def handle_ticket(ticket: IncomingTicket, settings: Settings, db: store.Store) -> RunResult:
+def handle_ticket(
+    ticket: IncomingTicket,
+    settings: Settings,
+    db: store.Store,
+    client: OpenAI | None = None,
+) -> RunResult:
     """Handle one webhook event. A repeated event returns the first result and calls no model."""
     with db.transaction() as conn:
         state, saved = store.claim_event(conn, ticket.event_id, ticket.ticket_id)
@@ -80,7 +85,7 @@ def handle_ticket(ticket: IncomingTicket, settings: Settings, db: store.Store) -
         )
 
     try:
-        result = run_agent(ticket, settings, db)
+        result = run_agent(ticket, settings, db, client=client)
     except BaseException as error:  # also Ctrl+C, so the event is never left half-claimed
         # Mark the event failed so a retry can claim it again. Actions that already ran keep
         # their idempotency keys, so a retry won't repeat them.
@@ -104,8 +109,13 @@ def ticket_message(ticket: IncomingTicket) -> str:
     )
 
 
-def run_agent(ticket: IncomingTicket, settings: Settings, db: store.Store) -> RunResult:
-    client = OpenAI(api_key=settings.openai_api_key, timeout=120)
+def run_agent(
+    ticket: IncomingTicket,
+    settings: Settings,
+    db: store.Store,
+    client: OpenAI | None = None,
+) -> RunResult:
+    client = client or OpenAI(api_key=settings.openai_api_key, timeout=120)
     tools = SupportTools(db, settings, ticket)
     tracer = Tracer(settings.trace_folder, ticket.ticket_id)
     tracer.log(

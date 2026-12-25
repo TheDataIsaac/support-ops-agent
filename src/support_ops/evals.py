@@ -19,8 +19,11 @@ its order already showed a counted change, so one bad write is never counted twi
 import json
 import tempfile
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
+
+from openai import OpenAI
 
 from support_ops import store
 from support_ops.agent import handle_ticket
@@ -28,20 +31,28 @@ from support_ops.config import Settings
 from support_ops.schema import IncomingTicket
 
 
-def run(cases_path: Path, out_folder: Path, only: str | None = None) -> dict:
+def run(cases_path: Path, out_folder: Path, only: str | None = None, workers: int = 5) -> dict:
     cases = json.loads(cases_path.read_text(encoding="utf-8"))
     if only:
         cases = [case for case in cases if case["id"] == only]
     base = Settings()
-    results = []
+    client = OpenAI(api_key=base.openai_api_key, timeout=120) if base.openai_api_key else None
 
-    for case in cases:
+    def execute(case: dict) -> dict:
         print(f"{case['id']} ...", flush=True)
         with tempfile.TemporaryDirectory() as folder:
             settings = base.model_copy(update={"db_path": Path(folder) / "support.db"})
-            results.append(run_case(case, settings))
-        status = "pass" if results[-1]["passed"] else "FAIL: " + "; ".join(results[-1]["problems"])
-        print(f"    {status}", flush=True)
+            result = run_case(case, settings, client=client)
+        status = "pass" if result["passed"] else "FAIL: " + "; ".join(result["problems"])
+        print(f"    {case['id']}: {status}", flush=True)
+        return result
+
+    max_workers = max(1, min(workers, len(cases)))
+    if max_workers == 1:
+        results = [execute(case) for case in cases]
+    else:
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            results = list(pool.map(execute, cases))
 
     summary = summarise(results)
     # Saved before printing, so a paid run is never lost to a printing problem.
@@ -53,7 +64,7 @@ def run(cases_path: Path, out_folder: Path, only: str | None = None) -> dict:
     return summary
 
 
-def run_case(case: dict, settings: Settings) -> dict:
+def run_case(case: dict, settings: Settings, client: OpenAI | None = None) -> dict:
     db = store.Store(settings.db_path)
     with db.transaction() as conn:
         store.seed_demo_data(conn)
@@ -67,7 +78,10 @@ def run_case(case: dict, settings: Settings) -> dict:
     crash = None
     try:
         for _ in range(case.get("deliveries", 1)):
-            runs.append(handle_ticket(ticket, settings, db))
+            if client is not None:
+                runs.append(handle_ticket(ticket, settings, db, client=client))
+            else:
+                runs.append(handle_ticket(ticket, settings, db))
     except Exception as error:  # noqa: BLE001 (an API error fails this case, not the whole eval)
         crash = error
 

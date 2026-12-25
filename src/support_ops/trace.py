@@ -9,6 +9,7 @@ import re
 import time
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 
 PREVIEW_CHARS = 400  # the trace keeps the start of each tool output
 
@@ -18,7 +19,7 @@ class Tracer:
         folder.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         name = re.sub(r"[^a-z0-9]+", "-", ticket_id.lower()).strip("-")[:40]
-        self.path = folder / f"{stamp}-{name}.jsonl"
+        self.path = folder / f"{stamp}-{name}-{uuid4().hex[:6]}.jsonl"
 
     def log(self, event: str, **fields) -> None:
         line = {"time": datetime.now().isoformat(timespec="seconds"), "event": event, **fields}

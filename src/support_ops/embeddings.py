@@ -13,6 +13,7 @@ Both embedders return DIMENSIONS numbers per text, so either fits the same vecto
 import hashlib
 import math
 import re
+from functools import lru_cache
 
 from openai import OpenAI
 
@@ -35,10 +36,16 @@ def hash_embedding(text: str) -> list[float]:
     return [value / length for value in vector] if length else vector
 
 
+@lru_cache(maxsize=4)
+def _embedding_client(api_key: str) -> OpenAI:
+    """Reuse one OpenAI HTTP/TLS pool per key instead of opening a fresh client on every search."""
+    return OpenAI(api_key=api_key, timeout=60)
+
+
 def embed(texts: list[str], settings: Settings) -> list[list[float]]:
     if settings.embedding_model == "hash":
         return [hash_embedding(text) for text in texts]
-    client = OpenAI(api_key=settings.openai_api_key, timeout=60)
+    client = _embedding_client(settings.openai_api_key)
     response = client.embeddings.create(
         model=settings.embedding_model, input=texts, dimensions=DIMENSIONS
     )

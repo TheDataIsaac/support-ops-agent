@@ -151,11 +151,12 @@ def trace(file: Path) -> None:
 def evals(
     cases: Annotated[Path, typer.Option(help="The eval cases.")] = CASES,
     only: Annotated[str | None, typer.Option(help="Run one case by id.")] = None,
+    workers: Annotated[int, typer.Option(help="Concurrent eval cases to run at once.")] = 5,
 ) -> None:
     """Run every eval case on its own fresh database and score it."""
     from support_ops.evals import run
 
-    run(cases, RUNS, only)
+    run(cases, RUNS, only, workers=workers)
 
 
 @app.command("mcp-token")

@@ -10,7 +10,7 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, Header, HTTPException
 from pydantic import BaseModel, StringConstraints
 
-from support_ops import store
+from support_ops import agent, store
 from support_ops.agent import handle_ticket
 from support_ops.config import Settings
 from support_ops.guardrails import AlreadyDecided, ApprovalNotFound, decide_approval
@@ -27,6 +27,17 @@ class Review(BaseModel):
 
 def create_app(settings: Settings) -> FastAPI:
     db = store.open_store(settings)
+    cached_client: tuple[object, object] | None = None
+
+    def get_openai_client():
+        nonlocal cached_client
+        if not settings.openai_api_key:
+            return None
+        factory = agent.OpenAI
+        if cached_client is None or cached_client[0] is not factory:
+            cached_client = (factory, factory(api_key=settings.openai_api_key, timeout=120))
+        return cached_client[1]
+
     app = FastAPI(title="Cedar & Clay support ops")
 
     def require_staff(x_api_key: Annotated[str | None, Header()] = None) -> None:
@@ -47,7 +58,7 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.post("/webhooks/ticket")
     def receive_ticket(ticket: IncomingTicket) -> RunResult:
-        return handle_ticket(ticket, settings, db)
+        return handle_ticket(ticket, settings, db, client=get_openai_client())
 
     @app.get("/approvals", dependencies=staff)
     def pending_approvals() -> list[ApprovalRecord]:
