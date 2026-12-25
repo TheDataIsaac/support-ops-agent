@@ -310,6 +310,76 @@ def test_refusal_on_an_earlier_message_does_not_block_a_later_one(shop):
     assert later.json()["steps"] == 1
 
 
+@pytest.mark.parametrize("order_id", [["CC-1001"], {"id": "CC-1001"}, 1001, None])
+def test_order_id_that_is_not_text_does_not_crash_the_run(shop, order_id):
+    response, model = shop.send(refund(order_id, 34.0), finish("declined"))
+
+    assert "order_id must be text" in model.last_tool_result()["error"]
+    assert response.status_code == 200
+    assert response.json()["outcome"] == "declined"
+    assert response.json()["actions"] == []
+
+
+def test_call_with_a_bad_amount_is_not_counted_as_an_action(shop):
+    response, model = shop.send(refund("CC-1001", "lots"), finish("resolved"))
+
+    assert "could not convert" in model.last_tool_result()["error"]
+    assert response.json()["outcome"] == "resolved"
+    assert response.json()["actions"] == []
+
+
+def test_bad_repeat_does_not_hide_a_refund_that_ran(shop):
+    response, model = shop.send(
+        refund("CC-1001", 34.0),
+        refund("CC-1001", "lots"),
+        finish("declined", "Sorry, no refund."),
+        finish("resolved", "Your $34 refund is done."),
+    )
+
+    assert "Everything you asked for ran" in model.last_tool_result()["error"]
+    assert response.json()["outcome"] == "resolved"
+    assert response.json()["steps"] == 4  # resolved is accepted first time
+    assert shop.refunded("CC-1001") == 34.0
+
+
+def lock_database(monkeypatch) -> None:
+    """Make every later write crash inside the guardrails, as a locked database would."""
+
+    def locked(*_):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr("support_ops.guardrails.request_action", locked)
+
+
+def test_crash_on_a_repeat_does_not_hide_a_refund_that_ran(shop, monkeypatch):
+    def lock_then_repeat(_):
+        lock_database(monkeypatch)
+        return refund("CC-1001", 34.0)
+
+    response, model = shop.send(
+        refund("CC-1001", 34.0), lock_then_repeat, finish("declined"), finish("resolved")
+    )
+
+    assert [action["status"] for action in response.json()["actions"]] == ["executed", "failed"]
+    assert "Everything you asked for ran" in model.last_tool_result()["error"]
+    assert response.json()["outcome"] == "resolved"
+
+
+def test_crash_on_a_repeat_does_not_hide_a_persons_decision(shop, monkeypatch):
+    def approve_then_lock(result):
+        decide_approval(shop.db, shop.settings, result["approval_id"], True, "kim", "ok")
+        lock_database(monkeypatch)
+        return refund("CC-1002", 148.0)
+
+    response, model = shop.send(
+        refund("CC-1002", 148.0), approve_then_lock, finish("declined"), finish("resolved")
+    )
+
+    assert "Everything you asked for ran" in model.last_tool_result()["error"]
+    assert response.json()["outcome"] == "resolved"
+    assert shop.refunded("CC-1002") == 148.0
+
+
 # Running out of steps
 
 

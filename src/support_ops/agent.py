@@ -258,15 +258,20 @@ def action_statuses(conn, run_actions: Iterable[dict]) -> dict[tuple[str, str], 
     """How each action this run asked for stands now, keyed by tool and order id.
 
     A later request replaces an earlier one for the same tool and order, so a $999 refund that
-    was denied and then corrected to $34 counts as executed. An action that was waiting is read
-    from the database again, because a person may have decided it while the run was going on.
+    was denied and then corrected to $34 counts as executed. A request that crashed changed
+    nothing, so it never replaces an earlier answer: a refund that ran still counts as executed.
+    An action that was waiting is read from the database again, because a person may have
+    decided it while the run was going on.
     """
     statuses = {}
     for action in run_actions:
+        key = (action["tool"], action["order_id"])
         status = action["status"]
+        if status == "failed" and key in statuses:
+            continue
         if status == "pending_approval":
             status = STATUS_FOR_MODEL[store.get_action(conn, action["approval_id"]).status]
-        statuses[action["tool"], action["order_id"]] = status
+        statuses[key] = status
     return statuses
 
 

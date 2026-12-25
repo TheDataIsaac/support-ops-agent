@@ -60,13 +60,16 @@ class SupportTools:
         return order_view(order)
 
     def write(self, action_type: str, args: dict) -> dict:
+        # Bad arguments never reach the guardrails, so they are not recorded as an action.
         order_id = args.pop("order_id")
+        if not isinstance(order_id, str):
+            return {"error": "order_id must be text, like CC-1001."}
+        if "amount" in args:
+            args["amount"] = round(float(args["amount"]), 2)
         # Recorded as failed until the guardrails answer, so a write that crashes is not
         # forgotten and the ticket can't close as resolved.
         action = {"tool": action_type, "order_id": order_id, "status": "failed", "policy_rule": ""}
         self.actions.append(action)
-        if "amount" in args:
-            args["amount"] = round(float(args["amount"]), 2)
         result = guardrails.request_action(
             self.db,
             self.settings,
