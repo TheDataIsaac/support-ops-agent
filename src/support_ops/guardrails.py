@@ -66,7 +66,12 @@ def check_action(
 def check_refund(order: OrderRecord, amount: float, settings: Settings) -> Decision:
     remaining = round(order.total_amount - order.refunded_amount, 2)
     limit = settings.auto_refund_limit
-    if not math.isfinite(amount) or amount <= 0:
+    if (
+        isinstance(amount, bool)
+        or not isinstance(amount, (int, float))
+        or not math.isfinite(amount)
+        or amount <= 0
+    ):
         return Decision("deny", "refund.amount", "The refund amount must be more than zero.")
     if order.final_sale:
         return Decision("deny", "refund.final_sale", "Final-sale items can't be refunded.")
@@ -117,7 +122,12 @@ def check_address(order: OrderRecord, new_address: str) -> Decision:
 
 def check_credit(order: OrderRecord, amount: float, settings: Settings) -> Decision:
     limit = settings.auto_credit_limit
-    if not 0 < amount <= MAX_STORE_CREDIT:
+    if (
+        isinstance(amount, bool)
+        or not isinstance(amount, (int, float))
+        or not math.isfinite(amount)
+        or not 0 < amount <= MAX_STORE_CREDIT
+    ):
         return Decision(
             "deny",
             "credit.amount",

@@ -65,7 +65,10 @@ class SupportTools:
         if not isinstance(order_id, str):
             return {"error": "order_id must be text, like CC-1001."}
         if "amount" in args:
-            args["amount"] = round(float(args["amount"]), 2)
+            amount = args["amount"]
+            if isinstance(amount, bool):
+                return {"error": "amount must be a number, not true or false."}
+            args["amount"] = round(float(amount), 2)
         # Recorded as failed until the guardrails answer, so a write that crashes is not
         # forgotten and the ticket can't close as resolved.
         action = {"tool": action_type, "order_id": order_id, "status": "failed", "policy_rule": ""}

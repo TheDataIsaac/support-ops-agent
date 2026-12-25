@@ -411,3 +411,13 @@ def test_model_that_insists_on_a_false_outcome_is_handed_to_a_person(tmp_path, m
     assert result["approval_ids"] == []
     assert "member of our team" in result["reply"]
     assert "refund" not in result["reply"]  # nothing is waiting, so nothing is promised
+
+
+def test_handle_ticket_never_runs_agent_unless_event_claim_is_new(shop, monkeypatch):
+    monkeypatch.setattr(agent.store, "claim_event", lambda *_: ("failed", '{"error": "x"}'))
+    response, model = shop.send()  # empty script: any model call would crash
+
+    assert response.status_code == 200
+    assert model.requests == []
+    assert response.json()["stopped"] == "already running"
+    assert response.json()["duplicate"] is True

@@ -209,3 +209,13 @@ def test_malformed_json_payload_returns_400(app):
     body = b"payload=null"
 
     assert post(client, body, slack_headers(body)).status_code == 400
+
+
+@pytest.mark.parametrize("bad_value", [None, "", "   ", 123, ["act_1"], {"id": "act_1"}])
+def test_non_string_or_blank_button_value_returns_400(app, bad_value):
+    client, _, _ = app
+    body = click_body("slack_approve_click.json", bad_value)
+
+    response = post(client, body, slack_headers(body))
+
+    assert response.status_code == 400

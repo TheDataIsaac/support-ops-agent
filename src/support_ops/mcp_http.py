@@ -214,7 +214,7 @@ def add_mcp_routes(app: FastAPI, settings: Settings, db) -> None:
 
         request_id = message["id"]
         method = message.get("method")
-        params = message.get("params") or {}
+        params = {} if message.get("params") is None else message["params"]
         if not isinstance(params, dict):
             return rpc_error(request_id, -32602, "params must be a JSON object.")
 

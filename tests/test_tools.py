@@ -99,3 +99,15 @@ def test_every_tool_description_is_strict():
         assert tool["strict"] is True
         assert tool["parameters"]["additionalProperties"] is False
         assert set(tool["parameters"]["required"]) == set(tool["parameters"]["properties"])
+
+
+@pytest.mark.parametrize("tool_name", ["issue_refund", "issue_store_credit"])
+@pytest.mark.parametrize("bad_amount", [True, False])
+def test_bool_amount_is_rejected_before_float_conversion(tools, tool_name, bad_amount):
+    result = call(tools, tool_name, order_id="CC-1001", amount=bad_amount, reason="asked")
+
+    assert "error" in result
+    assert tools.actions == []
+    with tools.db.reading() as conn:
+        order = get_order(conn, "CC-1001")
+        assert (order.refunded_amount, order.store_credit_issued) == (0.0, 0.0)

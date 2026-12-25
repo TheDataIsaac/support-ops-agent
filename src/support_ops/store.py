@@ -312,16 +312,25 @@ def claim_event(conn, event_id: str, ticket_id: str) -> tuple[str, str | None]:
     )
     if inserted.rowcount == 1:
         return "new", None
-    retried = conn.execute(
-        "UPDATE webhook_events SET status = 'processing' WHERE event_id = ? AND status = 'failed'",
-        (event_id,),
-    )
-    if retried.rowcount == 1:
-        return "new", None
-    row = conn.execute(
-        "SELECT status, result_json FROM webhook_events WHERE event_id = ?", (event_id,)
-    ).fetchone()
-    return row["status"], row["result_json"]
+    # Under Postgres READ COMMITTED, another worker can commit status='failed' between our UPDATE
+    # and SELECT. Re-attempt the conditional UPDATE so we never return "failed" without first
+    # atomically flipping the row to "processing".
+    for _ in range(3):
+        retried = conn.execute(
+            "UPDATE webhook_events SET status = 'processing'"
+            " WHERE event_id = ? AND status = 'failed'",
+            (event_id,),
+        )
+        if retried.rowcount == 1:
+            return "new", None
+        row = conn.execute(
+            "SELECT status, result_json FROM webhook_events WHERE event_id = ?", (event_id,)
+        ).fetchone()
+        if row is None:
+            return "processing", None
+        if row["status"] != "failed":
+            return row["status"], row["result_json"]
+    return "processing", None
 
 
 def finish_event(conn, event_id: str, status: str, result_json: str) -> None:

@@ -69,8 +69,8 @@ def handle_ticket(ticket: IncomingTicket, settings: Settings, db: store.Store) -
         return first.model_copy(
             update={"duplicate": True, "steps": 0, "input_tokens": 0, "output_tokens": 0}
         )
-    if state == "processing":
-        # The same event arrived again while the first delivery is still running.
+    if state != "new":
+        # Another worker is handling this event (or we could not atomically claim a retry).
         return RunResult(
             event_id=ticket.event_id,
             ticket_id=ticket.ticket_id,

@@ -68,9 +68,12 @@ def read_click(body: bytes) -> Click:
     action = payload["actions"][0]
     if action["action_id"] not in ("approve", "reject"):
         raise ValueError(f"Unknown button: {action['action_id']}")
+    approval_id = action["value"]  # the button was built with the approval id as its value
+    if not isinstance(approval_id, str) or not approval_id.strip():
+        raise ValueError("Button value must be a non-empty string.")
     user = payload["user"]
     return Click(
-        approval_id=action["value"],  # the button was built with the approval id as its value
+        approval_id=approval_id,
         approve=action["action_id"] == "approve",
         reviewer="slack:" + (user.get("username") or user["id"]),
     )

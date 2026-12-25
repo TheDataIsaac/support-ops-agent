@@ -407,3 +407,64 @@ def test_refund_rejected_by_a_person_cannot_be_asked_for_again(tmp_path: Path):
     # A person said no, so the key stays taken and the agent can't try a smaller amount.
     again = request_action(db, settings, "t-1", maya, refund, "CC-1002", {"amount": 49.0})
     assert again["status"] == "rejected"
+
+
+def test_claim_event_reattempts_update_on_read_committed_failed_race():
+    """If another worker marks an event failed between UPDATE and SELECT, claim_event retries
+    the conditional UPDATE instead of returning ('failed', ...) without flipping status."""
+
+    class RaceOnceConn:
+        def __init__(self) -> None:
+            self.updates = 0
+
+        def execute(self, sql: str, params=()):
+            if sql.startswith("INSERT"):
+                return type("R", (), {"rowcount": 0})()
+            if sql.startswith("UPDATE"):
+                self.updates += 1
+                # First UPDATE sees processing (0 rows); second UPDATE wins the failed row.
+                return type("R", (), {"rowcount": 1 if self.updates == 2 else 0})()
+            return type(
+                "R", (), {"fetchone": lambda self: {"status": "failed", "result_json": "{}"}}
+            )()
+
+    conn = RaceOnceConn()
+    assert claim_event(conn, "evt-race", "T-1") == ("new", None)
+    assert conn.updates == 2
+
+    class AlwaysFailedRaceConn:
+        def execute(self, sql: str, params=()):
+            if sql.startswith(("INSERT", "UPDATE")):
+                return type("R", (), {"rowcount": 0})()
+            return type(
+                "R", (), {"fetchone": lambda self: {"status": "failed", "result_json": "{}"}}
+            )()
+
+    # Never returns "failed" even if every retry loses a concurrent race.
+    assert claim_event(AlwaysFailedRaceConn(), "evt-race", "T-1") == ("processing", None)
+
+
+@pytest.mark.parametrize("bad_amount", [True, False])
+def test_bool_amount_is_denied_for_refund_and_store_credit(tmp_path: Path, bad_amount):
+    db = make_store(tmp_path)
+    settings = make_settings()
+    maya = "maya.patel@example.com"
+
+    refund = request_action(
+        db, settings, "t-bool-r", maya, ActionType.ISSUE_REFUND, "CC-1001", {"amount": bad_amount}
+    )
+    credit = request_action(
+        db,
+        settings,
+        "t-bool-c",
+        maya,
+        ActionType.ISSUE_STORE_CREDIT,
+        "CC-1001",
+        {"amount": bad_amount},
+    )
+
+    assert (refund["status"], refund["policy_rule"]) == ("denied", "refund.amount")
+    assert (credit["status"], credit["policy_rule"]) == ("denied", "credit.amount")
+    with db.reading() as conn:
+        order = get_order(conn, "CC-1001")
+        assert (order.refunded_amount, order.store_credit_issued) == (0.0, 0.0)

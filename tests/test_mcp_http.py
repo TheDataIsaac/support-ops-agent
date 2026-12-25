@@ -220,3 +220,30 @@ def test_non_object_tool_arguments_return_invalid_params(client, settings):
 
     assert response.status_code == 200
     assert response.json()["error"]["code"] == -32602
+
+
+@pytest.mark.parametrize("bad_params", [[], "", 0, False])
+def test_falsy_non_object_params_return_invalid_params(client, settings, bad_params):
+    token = make_token(settings, "test", ALL_SCOPES)
+    response = client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 1, "method": "ping", "params": bad_params},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["error"]["code"] == -32602
+
+
+def test_omitted_or_null_params_still_work_for_ping(client, settings):
+    token = make_token(settings, "test", ALL_SCOPES)
+    headers = {"Authorization": f"Bearer {token}"}
+
+    omitted = client.post(
+        "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}, headers=headers
+    )
+    null_params = client.post(
+        "/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "ping", "params": None}, headers=headers
+    )
+    assert omitted.json()["result"] == {}
+    assert null_params.json()["result"] == {}
