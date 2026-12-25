@@ -146,6 +146,17 @@ def test_stale_timestamp_replay_is_refused(app):
     assert refunded(db) == 0.0
 
 
+@pytest.mark.parametrize("digits", [400, 5000])  # too big for a float, too long for int()
+def test_enormous_timestamp_is_refused_not_a_crash(app, digits):
+    client, db, approval_id = app
+    body = click_body("slack_approve_click.json", approval_id)
+
+    response = post(client, body, slack_headers(body, timestamp="9" * digits))
+
+    assert response.status_code == 401
+    assert refunded(db) == 0.0
+
+
 def test_duplicate_delivery_is_decided_once(app):
     client, db, approval_id = app
     body = click_body("slack_approve_click.json", approval_id)

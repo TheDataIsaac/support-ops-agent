@@ -47,7 +47,8 @@ def verify_signature(secret: str, timestamp: str, body: bytes, signature: str) -
         sent_at = int(timestamp)
     except ValueError:
         raise BadSignature("The timestamp isn't a number.")
-    if abs(time.time() - sent_at) > MAX_AGE_SECONDS:
+    # Whole numbers only: a timestamp hundreds of digits long doesn't fit in a float.
+    if abs(int(time.time()) - sent_at) > MAX_AGE_SECONDS:
         raise BadSignature("The request is more than five minutes old.")
     signed = b"v0:" + timestamp.encode() + b":" + body
     expected = "v0=" + hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
