@@ -235,7 +235,7 @@ def add_mcp_routes(app: FastAPI, settings: Settings, db) -> None:
             return result(request_id, {"tools": TOOLS})
         if method == "tools/call":
             name = params.get("name")
-            if name not in SCOPE_FOR_TOOL:
+            if not isinstance(name, str) or name not in SCOPE_FOR_TOOL:
                 return rpc_error(request_id, -32602, f"Unknown tool: {name}")
             arguments = params.get("arguments")
             if arguments is not None and not isinstance(arguments, dict):

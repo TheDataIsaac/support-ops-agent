@@ -35,3 +35,7 @@ class Settings(BaseSettings):
     # The staff REST routes: approvals, orders and the audit log (api.py). They stay off until a
     # key is set, and then every request must send it in the X-API-Key header.
     staff_api_key: str = ""
+
+    # The help desk ticket webhook (api.py). It stays off until a secret is set, and then every
+    # delivery must carry a valid HMAC-SHA256 signature in X-Ticket-Signature.
+    ticket_webhook_secret: str = ""

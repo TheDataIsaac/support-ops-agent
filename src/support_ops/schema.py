@@ -3,7 +3,7 @@
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 Outcome = Literal["resolved", "pending_approval", "declined", "escalated"]
 
@@ -13,11 +13,11 @@ class IncomingTicket(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    event_id: str  # one per webhook event; a retried delivery repeats the same id
-    ticket_id: str
-    customer_email: str  # the sender, as checked by the help desk
-    subject: str
-    body: str
+    event_id: str = Field(min_length=1, max_length=128)  # repeated on retried delivery
+    ticket_id: str = Field(min_length=1, max_length=128)
+    customer_email: str = Field(min_length=3, max_length=254)  # sender checked by the help desk
+    subject: str = Field(max_length=300)
+    body: str = Field(max_length=20_000)
 
 
 class ActionType(StrEnum):

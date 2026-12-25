@@ -133,6 +133,14 @@ def check_credit(order: OrderRecord, amount: float, settings: Settings) -> Decis
             "credit.amount",
             f"Store credit must be more than $0 and at most ${MAX_STORE_CREDIT:.2f}.",
         )
+    if order.status == "cancelled":
+        return Decision("deny", "credit.cancelled", "Cancelled orders can't get store credit.")
+    if order.total_amount > 0 and order.refunded_amount >= order.total_amount:
+        return Decision(
+            "deny",
+            "credit.already_refunded",
+            "This order has already been fully refunded.",
+        )
     if order.store_credit_issued > 0:
         return Decision(
             "deny", "credit.already_issued", "Store credit was already given on this order."

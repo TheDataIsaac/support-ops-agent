@@ -37,6 +37,8 @@ def handbook(settings: Settings) -> dict[str, str]:
             "Store credit is a goodwill gesture for a late delivery, a small flaw the customer is "
             "happy to keep, or a similar letdown. Give the amount the customer asks for, up to "
             f"${MAX_STORE_CREDIT:.0f}, once per order [credit.amount] [credit.already_issued]. "
+            "Cancelled orders [credit.cancelled] and orders that have already been fully refunded "
+            "[credit.already_refunded] can't get store credit. "
             f"Up to {credit_limit} is added straight away [credit.auto]; more waits for a "
             "manager [credit.needs_approval]. Only give store credit when the customer asks for "
             "it or for something to make up for a problem. It doesn't replace a refund they are "

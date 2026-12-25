@@ -247,3 +247,23 @@ def test_omitted_or_null_params_still_work_for_ping(client, settings):
     )
     assert omitted.json()["result"] == {}
     assert null_params.json()["result"] == {}
+
+
+@pytest.mark.parametrize(
+    "bad_name",
+    [["lookup_customer_orders"], {"name": "lookup_customer_orders"}, 123, True, None],
+)
+def test_non_string_tool_name_returns_invalid_params_instead_of_500(settings, bad_name):
+    db = Store(settings.db_path)
+    with db.transaction() as conn:
+        seed_demo_data(conn)
+    client = TestClient(create_app(settings), raise_server_exceptions=False)
+    token = make_token(settings, "test", ALL_SCOPES)
+    response = client.post(
+        "/mcp",
+        json=rpc("tools/call", {"name": bad_name, "arguments": {}}),
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["error"]["code"] == -32602

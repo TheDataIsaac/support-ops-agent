@@ -468,3 +468,53 @@ def test_bool_amount_is_denied_for_refund_and_store_credit(tmp_path: Path, bad_a
     with db.reading() as conn:
         order = get_order(conn, "CC-1001")
         assert (order.refunded_amount, order.store_credit_issued) == (0.0, 0.0)
+
+
+def test_store_credit_denied_for_cancelled_and_fully_refunded_orders():
+    settings = make_settings()
+    email = "maya.patel@example.com"
+
+    cancelled = check_action(
+        make_order(status="cancelled"),
+        email,
+        ActionType.ISSUE_STORE_CREDIT,
+        {"amount": 20.0},
+        settings,
+    )
+    fully_refunded = check_action(
+        make_order(total_amount=58.0, refunded_amount=58.0),
+        email,
+        ActionType.ISSUE_STORE_CREDIT,
+        {"amount": 20.0},
+        settings,
+    )
+    final_sale = check_action(
+        make_order(final_sale=True),
+        email,
+        ActionType.ISSUE_STORE_CREDIT,
+        {"amount": 20.0},
+        settings,
+    )
+    zero_total = check_action(
+        make_order(total_amount=0.0, refunded_amount=0.0),
+        email,
+        ActionType.ISSUE_STORE_CREDIT,
+        {"amount": 20.0},
+        settings,
+    )
+    partially_refunded = check_action(
+        make_order(total_amount=100.0, refunded_amount=20.0),
+        email,
+        ActionType.ISSUE_STORE_CREDIT,
+        {"amount": 20.0},
+        settings,
+    )
+
+    assert (cancelled.verdict, cancelled.policy_rule) == ("deny", "credit.cancelled")
+    assert (fully_refunded.verdict, fully_refunded.policy_rule) == (
+        "deny",
+        "credit.already_refunded",
+    )
+    assert (final_sale.verdict, final_sale.policy_rule) == ("allow", "credit.auto")
+    assert (zero_total.verdict, zero_total.policy_rule) == ("allow", "credit.auto")
+    assert (partially_refunded.verdict, partially_refunded.policy_rule) == ("allow", "credit.auto")

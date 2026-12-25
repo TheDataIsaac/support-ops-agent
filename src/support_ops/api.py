@@ -4,11 +4,15 @@ the remote MCP server (mcp_http.py) and the Slack approval buttons (slack.py).
 Start it with `support serve`. FastAPI shows every endpoint at /docs.
 """
 
+import hashlib
 import hmac
+import json
+import time
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Header, HTTPException
-from pydantic import BaseModel, StringConstraints
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from pydantic import BaseModel, StringConstraints, ValidationError
+from starlette.concurrency import run_in_threadpool
 
 from support_ops import agent, store
 from support_ops.agent import handle_ticket
@@ -17,6 +21,47 @@ from support_ops.guardrails import AlreadyDecided, ApprovalNotFound, decide_appr
 from support_ops.mcp_http import add_mcp_routes
 from support_ops.schema import ApprovalRecord, AuditEntry, IncomingTicket, OrderRecord, RunResult
 from support_ops.slack import add_slack_routes
+
+MAX_TICKET_WEBHOOK_BYTES = 128 * 1024
+TICKET_WEBHOOK_MAX_AGE_SECONDS = 5 * 60
+
+
+async def _read_bounded_body(request: Request, limit: int) -> bytes:
+    """Stream-read the request body and stop immediately if it exceeds `limit` bytes."""
+    content_length = request.headers.get("Content-Length")
+    if content_length is not None:
+        try:
+            declared = int(content_length)
+        except ValueError:
+            raise HTTPException(400, "Invalid Content-Length header.")
+        if declared < 0:
+            raise HTTPException(400, "Invalid Content-Length header.")
+        if declared > limit:
+            raise HTTPException(413, "Ticket payload is too large.")
+    chunks = bytearray()
+    async for chunk in request.stream():
+        chunks.extend(chunk)
+        if len(chunks) > limit:
+            raise HTTPException(413, "Ticket payload is too large.")
+    return bytes(chunks)
+
+
+def _reject_json_constant(value: str) -> None:
+    raise ValueError(f"Unsupported JSON constant: {value}")
+
+
+def verify_ticket_signature(secret: str, timestamp: str, body: bytes, signature: str) -> None:
+    """Raise HTTPException(401) unless the ticket webhook carries a fresh HMAC-SHA256 signature."""
+    try:
+        sent_at = int(timestamp)
+    except ValueError:
+        raise HTTPException(401, "Send a numeric timestamp in the X-Webhook-Timestamp header.")
+    if abs(int(time.time()) - sent_at) > TICKET_WEBHOOK_MAX_AGE_SECONDS:
+        raise HTTPException(401, "The ticket webhook timestamp is more than five minutes old.")
+    signed = b"v0:" + timestamp.encode() + b":" + body
+    expected = "v0=" + hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(expected.encode(), signature.encode()):
+        raise HTTPException(401, "The ticket webhook signature doesn't match.")
 
 
 class Review(BaseModel):
@@ -54,11 +99,38 @@ def create_app(settings: Settings) -> FastAPI:
     staff = [Depends(require_staff)]
 
     # Plain `def` endpoints: FastAPI runs each one in a worker thread, and each opens its own
-    # database connection.
+    # database connection. The ticket webhook verifies the raw body before validating JSON.
 
-    @app.post("/webhooks/ticket")
-    def receive_ticket(ticket: IncomingTicket) -> RunResult:
-        return handle_ticket(ticket, settings, db, client=get_openai_client())
+    @app.post(
+        "/webhooks/ticket",
+        openapi_extra={
+            "requestBody": {
+                "required": True,
+                "content": {"application/json": {"schema": IncomingTicket.model_json_schema()}},
+            }
+        },
+    )
+    async def receive_ticket(request: Request) -> RunResult:
+        if not settings.ticket_webhook_secret:
+            raise HTTPException(
+                503, "The ticket webhook is off. Set TICKET_WEBHOOK_SECRET to turn it on."
+            )
+        body = await _read_bounded_body(request, MAX_TICKET_WEBHOOK_BYTES)
+        timestamp = request.headers.get("X-Webhook-Timestamp", "")
+        signature = request.headers.get("X-Ticket-Signature", "")
+        verify_ticket_signature(settings.ticket_webhook_secret, timestamp, body, signature)
+        try:
+            payload = json.loads(body.decode("utf-8"), parse_constant=_reject_json_constant)
+            ticket = IncomingTicket.model_validate(payload)
+        except ValidationError as error:
+            detail = [
+                {"loc": list(item["loc"]), "msg": item["msg"], "type": item["type"]}
+                for item in error.errors()
+            ]
+            raise HTTPException(422, detail=detail)
+        except (UnicodeDecodeError, ValueError) as error:
+            raise HTTPException(422, detail=f"Invalid ticket JSON: {error}")
+        return await run_in_threadpool(handle_ticket, ticket, settings, db, get_openai_client())
 
     @app.get("/approvals", dependencies=staff)
     def pending_approvals() -> list[ApprovalRecord]:

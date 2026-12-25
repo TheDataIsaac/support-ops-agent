@@ -5,7 +5,10 @@ it, so the loop, the tools, the guardrails and the database are all real, and on
 fake. Every ticket goes in through POST /webhooks/ticket, the way a help desk would send it.
 """
 
+import hashlib
+import hmac
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -20,6 +23,7 @@ from support_ops.guardrails import decide_approval
 from support_ops.store import Store, audit_for, get_order, list_actions, seed_demo_data
 
 MAYA = "maya.patel@example.com"
+WEBHOOK_SECRET = "test-only-webhook-secret"  # fake
 
 
 class ScriptedModel:
@@ -78,6 +82,7 @@ class Shop:
     """The app on a fresh demo database, with a scripted model behind it."""
 
     def __init__(self, folder: Path, monkeypatch, **overrides) -> None:
+        overrides.setdefault("ticket_webhook_secret", WEBHOOK_SECRET)
         self.settings = Settings(
             db_path=folder / "support.db",
             trace_folder=folder / "traces",
@@ -102,7 +107,21 @@ class Shop:
             "subject": "Help with my order",
             "body": "Please refund me.",
         }
-        return self.client.post("/webhooks/ticket", json=ticket), model
+        body = json.dumps(ticket).encode("utf-8")
+        stamp = str(int(time.time()))
+        signed = b"v0:" + stamp.encode() + b":" + body
+        signature = (
+            "v0="
+            + hmac.new(
+                self.settings.ticket_webhook_secret.encode(), signed, hashlib.sha256
+            ).hexdigest()
+        )
+        headers = {
+            "Content-Type": "application/json",
+            "X-Webhook-Timestamp": stamp,
+            "X-Ticket-Signature": signature,
+        }
+        return self.client.post("/webhooks/ticket", content=body, headers=headers), model
 
     def refunded(self, order_id: str) -> float:
         with self.db.reading() as conn:

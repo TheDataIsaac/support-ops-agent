@@ -130,7 +130,7 @@ calls the model again. Every step goes to a trace file, and every action goes to
 |---|---|---|---|
 | Refund | order's refunds total under $50 | they reach $50 or more | final sale, not delivered, over 30 days since delivery, more than what is left to refund |
 | Address change | order processing | order shipped | delivered or cancelled |
-| Store credit | up to $25 | over $25, up to $100 | over $100, or credit already given on the order |
+| Store credit | up to $25 | over $25, up to $100 | over $100, credit already given, cancelled, or already fully refunded |
 
 Every rule also needs the order to belong to the ticket's customer. The limits can be changed in
 `.env`.
@@ -157,8 +157,8 @@ uv run support trace traces/<file>.jsonl
 Send the same ticket twice with `--event-id` to see a replayed webhook come back as a duplicate.
 
 Settings in `.env`: `LLM_MODEL`, `REASONING_EFFORT`, `MAX_STEPS`, `DB_PATH`,
-`AUTO_REFUND_LIMIT`, `AUTO_CREDIT_LIMIT` and `RETURN_WINDOW_DAYS`. The Postgres, MCP, Slack and
-`STAFF_API_KEY` settings are in `.env.example`.
+`AUTO_REFUND_LIMIT`, `AUTO_CREDIT_LIMIT` and `RETURN_WINDOW_DAYS`. The Postgres, MCP, Slack,
+`STAFF_API_KEY` and `TICKET_WEBHOOK_SECRET` settings are in `.env.example`.
 
 ## The API
 
@@ -166,11 +166,14 @@ Settings in `.env`: `LLM_MODEL`, `REASONING_EFFORT`, `MAX_STEPS`, `DB_PATH`,
 
 The staff routes (approvals, orders and the audit log) stay off until `STAFF_API_KEY` is set,
 and then need that key in an `X-API-Key` header: no key gives 401, and an unset key gives 503.
-The MCP and Slack routes have their own checks (below). The ticket webhook has none; see Limits.
+The ticket webhook (`POST /webhooks/ticket`) stays off (503) until `TICKET_WEBHOOK_SECRET` is set;
+each request must be at most 128 KB and carry `X-Webhook-Timestamp` (Unix seconds, within 5
+minutes) plus `X-Ticket-Signature` set to `v0=` followed by the hex HMAC-SHA256 of
+`v0:<timestamp>:<raw body>`. The MCP and Slack routes have their own checks (below).
 
 | Endpoint | What it does |
 |---|---|
-| `POST /webhooks/ticket` | Takes `event_id`, `ticket_id`, `customer_email`, `subject` and `body`, and returns the run result. |
+| `POST /webhooks/ticket` | Takes signed JSON with `event_id`, `ticket_id`, `customer_email`, `subject` and `body`, and returns the run result. |
 | `GET /approvals` | Actions waiting for a person, with the proposed arguments, rule and reason. |
 | `POST /approvals/{id}/approve` | Body `{"reviewer": "...", "note": "..."}`. A blank reviewer is refused (422). Runs the action if the rules still allow it. |
 | `POST /approvals/{id}/reject` | Same body. Nothing changes. 404 for an unknown id, 409 if already decided. |
@@ -323,9 +326,10 @@ is saved in `runs/`.
 
 - The webhook runs the agent before it responds, which takes a few seconds. A real help desk
   integration would queue the ticket and answer at once.
-- The ticket webhook trusts the sender address and has no signature check, which a real help
-  desk integration would need. The staff routes share one key with no per-person login, so the
-  reviewer name is whatever the caller types. The Slack route records the Slack user.
+- The ticket webhook verifies `X-Ticket-Signature` against `TICKET_WEBHOOK_SECRET` and then
+  trusts the `customer_email` field supplied by the signed help desk payload. The staff routes
+  share one key with no per-person login, so the reviewer name is whatever the caller types. The
+  Slack route records the Slack user.
 - The MCP server checks tokens signed with a shared secret (HS256). With a real OAuth server it
   would check the server's public keys (RS256 from its JWKS URL) instead. There is no OAuth
   server here; `support mcp-token` stands in for one.
